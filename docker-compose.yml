@@ -1,0 +1,25 @@
+services:
+  recaply:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: celestibia-recaply:prod
+    container_name: celestibia_recaply_app
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:3060:8787"
+    volumes:
+      - celestibia_recaply_data:/data
+    networks:
+      - celestibia_recaply_net
+
+volumes:
+  celestibia_recaply_data:
+    name: celestibia_recaply_data
+
+networks:
+  celestibia_recaply_net:
+    name: celestibia_recaply_net
+    driver: bridge

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recaply — Microphone Setup</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(29, 99, 237, 0.1), transparent 50%),
+        radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.08), transparent 50%),
+        #F8FAFC;
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+      color: #0F172A;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #FFFFFF;
+      border: 1px solid #E5E7EB;
+      border-radius: 20px;
+      padding: 32px;
+      text-align: center;
+      box-shadow: 0 16px 40px -12px rgba(15, 23, 42, 0.12);
+    }
+    .logo { width: 48px; height: 48px; border-radius: 12px; margin-bottom: 16px; }
+    h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    p { font-size: 13.5px; color: #64748B; margin-top: 8px; line-height: 1.55; }
+    .status {
+      margin: 20px 0;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      background: #F1F5F9;
+      color: #475569;
+    }
+    .status.ok { background: #ECFDF5; color: #047857; }
+    .status.err { background: #FFF1F2; color: #BE123C; }
+    .actions { display: flex; flex-direction: column; gap: 10px; }
+    .btn {
+      cursor: pointer;
+      width: 100%;
+      padding: 11px 16px;
+      border-radius: 11px;
+      font-size: 13.5px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-primary { background: #1D63ED; color: #FFFFFF; }
+    .btn-primary:hover { background: #1552CC; }
+    .btn-soft { background: #FFFFFF; color: #0F172A; border-color: #E5E7EB; }
+    .btn-soft:hover { background: #F8FAFC; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="../../icons/icon-128.png" alt="Recaply" class="logo" />
+    <h1>Enable Microphone Access</h1>
+    <p>Allow Recaply to mix your voice with all teammates' meeting audio (works over headphones and built-in speakers).</p>
+    <div id="status" class="status">Checking microphone permission...</div>
+    <div class="actions">
+      <button id="btn-allow" class="btn btn-primary">Allow Microphone</button>
+      <a href="https://recaply.celestibia.com" class="btn btn-soft">Open Recaply Workspace →</a>
+    </div>
+  </div>
+  <script type="module" src="./mic.js"></script>
+</body>
+</html>

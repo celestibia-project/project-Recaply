@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "Recaply — Meeting Recorder",
+  "short_name": "Recaply",
+  "version": "2.1.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4KwC9785BzDDWeQpTdEwUjpJb5ncgmky1jMibzvRlbOL+Qoydj1NrSzO5zcsH7IdSAbUhBhV6El+oxc5BNFl9RNGJOag3nuZtC5qu2gw70TFFcHKK3oqPowQ7SSQoBnRtD0vBvsWZO9ZMm8ABz5FV1uuyAKgkps6KOlq9/e77K8BpJTQmfggOup4VTmr2m4v62IONfYXsQsd9Wp0qAmgY0cxJ3Bxtg5DWrPUOKxxH/cUYgzymZ9bBTd8kWfWTnuN7b0s78tPiydvM9x2W6ybHCC2EUeDXRIrQ4EyHrVcEO/OXAaCa74j0WnPHsUcBLyw+tYByi2p77IQGp8F9OMU7wIDAQAB",
+  "description": "Record Google Meet, Zoom Web, and Microsoft Teams calls with shared screen and full team audio, synced to your Recaply workspace.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Recaply Meeting Recorder",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "options_page": "src/mic/mic.html",
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "tabCapture",
+    "offscreen",
+    "tabs",
+    "storage",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "https://*.zoom.us/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://recaply.celestibia.com/*",
+    "https://*.amazonaws.com/*",
+    "http://localhost:8787/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://*.zoom.us/wc/*",
+        "https://*.zoom.us/j/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*"
+      ],
+      "js": ["src/content/meeting-dock.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://recaply.celestibia.com/*",
+        "http://localhost:8787/*"
+      ],
+      "js": ["src/content/web-sync.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

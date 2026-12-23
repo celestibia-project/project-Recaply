@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recaply — Your Recordings</title>
+  <link rel="stylesheet" href="./dashboard.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Sticky Full-Height Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <img src="../../icons/icon-48.png" alt="Recaply" class="sidebar-logo" />
+          <span class="sidebar-title">Recaply</span>
+        </div>
+
+        <button id="btn-new-recording" class="btn-new-rec">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2.5"/><path d="M16 10l6-3v10l-6-3v-4z"/><line x1="9" y1="9" x2="9" y2="15"/><line x1="6" y1="12" x2="12" y2="12"/></svg>
+          <span>New recording</span>
+        </button>
+
+        <nav class="sidebar-nav" aria-label="Workspace navigation">
+          <button class="nav-item active" data-view="recordings">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2.5"/><path d="M17 10l5-3v10l-5-3v-4z"/></svg>
+            <span>Recordings</span>
+          </button>
+
+          <button class="nav-item" data-view="shared">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Shared with me</span>
+          </button>
+
+          <button class="nav-item" data-view="invites">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span>Upcoming</span>
+          </button>
+
+          <button class="nav-item" data-view="settings">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Clean User Profile Footer -->
+      <div class="sidebar-footer">
+        <div id="user-avatar" class="user-avatar">Y</div>
+        <div class="user-info">
+          <div id="user-name" class="user-name">Your Workspace</div>
+          <div id="user-sub" class="user-sub">7-day auto retention</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Pure-White Workspace -->
+    <main class="main-wrap">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- VIEW A: RECORDINGS LIST (Your Recordings / Shared with me) -->
+      <section id="view-list" class="view">
+        <div class="page-container">
+          <header class="list-header">
+            <div>
+              <h1 id="library-heading" class="page-title">Your Recordings</h1>
+              <p id="library-subheading" class="page-sub">Click any meeting to watch, add notes, or share with your team.</p>
+            </div>
+            <div class="header-controls">
+              <div class="search-wrap">
+                <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="archive-search" type="search" class="search-input" placeholder="Search recordings..." />
+              </div>
+              <button id="btn-refresh-archive" class="btn btn-soft">Refresh</button>
+            </div>
+          </header>
+
+          <div class="filter-row">
+            <div class="filter-pills" role="tablist">
+              <button class="filter-btn active" data-filter="all">All</button>
+              <button class="filter-btn" data-filter="meet">Google Meet</button>
+              <button class="filter-btn" data-filter="zoom">Zoom</button>
+              <button class="filter-btn" data-filter="teams">MS Teams</button>
+            </div>
+            <span id="results-count" class="results-count">0 recordings</span>
+          </div>
+
+          <div id="recordings-list" class="recordings-table"></div>
+        </div>
+      </section>
+
+      <!-- VIEW B: DEDICATED SINGLE-FOCUS PLAYER PAGE -->
+      <section id="view-player" class="view hidden">
+        <div id="player-page-root" class="player-page"></div>
+      </section>
+
+      <!-- VIEW C: UPCOMING MEETINGS -->
+      <section id="view-invites" class="view hidden">
+        <div class="page-container">
+          <header class="list-header">
+            <div>
+              <h1 class="page-title">Upcoming Meetings</h1>
+              <p class="page-sub">Synced from your Gmail invites and Google Calendar.</p>
+            </div>
+            <button id="btn-invites-sync" class="btn btn-primary">Connect / Sync Gmail</button>
+          </header>
+          <div id="invites-grid" class="invites-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW D: SETTINGS -->
+      <section id="view-settings" class="view hidden">
+        <div class="page-container">
+          <header class="list-header">
+            <div>
+              <h1 class="page-title">Settings</h1>
+              <p class="page-sub">Audio capture, microphone permission, and Gmail calendar sync.</p>
+            </div>
+          </header>
+
+          <div class="settings-grid">
+            <div class="surface-card settings-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Audio &amp; Capture</h2>
+                  <p class="card-sub">Captures all teammates (even on headphones) plus your mic</p>
+                </div>
+                <span id="mic-perm-pill" class="soft-pill">Checking...</span>
+              </div>
+
+              <div class="inline-panel">
+                <div>
+                  <div class="toggle-title">Microphone Access</div>
+                  <div class="toggle-sub">Allow Recaply to include your voice in recordings.</div>
+                </div>
+                <button id="btn-grant-mic" class="btn btn-primary">Allow Microphone</button>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="set-videoResolution">Video Quality</label>
+                  <select id="set-videoResolution" class="input">
+                    <option value="1080p">Full HD (1080p · 30fps)</option>
+                    <option value="720p">Balanced HD (720p · 30fps)</option>
+                    <option value="audio">Audio Only</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-dockBehavior">Pre-Meeting Prompt</label>
+                  <select id="set-dockBehavior" class="input">
+                    <option value="prompt">Show discreet prompt before recording</option>
+                    <option value="off">Toolbar icon only (no in-tab prompt)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="surface-card settings-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Gmail &amp; Calendar</h2>
+                  <p class="card-sub">Auto-label meetings with invite titles and guests</p>
+                </div>
+                <span id="gmail-status-pill" class="soft-pill">Not connected</span>
+              </div>
+
+              <div class="inline-panel">
+                <div>
+                  <div id="settings-gmail-email" class="toggle-title">No Google account connected</div>
+                  <div class="toggle-sub">Reads meeting links &amp; attendee names automatically</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button id="btn-gmail-connect" class="btn btn-soft">Connect</button>
+                  <button id="btn-gmail-disconnect" class="btn btn-ghost hidden">Disconnect</button>
+                </div>
+              </div>
+
+              <div class="toggles">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Check Gmail for meeting invites</div>
+                    <div class="toggle-sub">Finds Meet, Zoom, and MS Teams links every 5 minutes</div>
+                  </div>
+                  <input type="checkbox" id="set-gmailScanEnabled" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Pre-meeting reminder</div>
+                    <div class="toggle-sub">Notification 2 minutes before scheduled calls</div>
+                  </div>
+                  <input type="checkbox" id="set-preMeetingReminder" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Include invite participants</div>
+                    <div class="toggle-sub">Attach organizer &amp; guest list to each recording</div>
+                  </div>
+                  <input type="checkbox" id="set-attachGmailMetadata" />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Share Recording Modal -->
+  <div id="share-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="share-modal-title" class="modal-title">Share Recording</h3>
+          <p class="modal-sub">Invite teammates to watch and collaborate on notes.</p>
+        </div>
+        <button id="btn-close-share" class="icon-close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="share-form">
+        <input id="share-email-input" type="email" class="input" placeholder="teammate@company.com" />
+        <select id="share-role-select" class="input" style="width:124px;">
+          <option value="viewer">Can view</option>
+          <option value="editor">Can edit</option>
+        </select>
+        <button id="btn-send-share" class="btn btn-primary">Share</button>
+      </div>
+
+      <div>
+        <div class="mini-heading">People with access</div>
+        <div id="share-people-list" class="share-people-list"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-modal-copy-link" class="btn btn-soft">Copy link</button>
+        <button id="btn-share-done" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./dashboard.js"></script>
+</body>
+</html>
