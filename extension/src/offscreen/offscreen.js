@@ -192,14 +192,19 @@ async function startCapture(config) {
 
   const mixDestination = audioCtx.createMediaStreamDestination();
 
-  // Transparent brickwall peak safety limiter (threshold -2 dB: stops 0 dB digital clipping, NEVER boosts quiet room noise)
+  // Transparent brickwall peak safety limiter + -1.7 dB headroom ceiling (prevents 0 dB clipping from Chrome makeup gain)
   const safetyLimiter = audioCtx.createDynamicsCompressor();
-  safetyLimiter.threshold.value = -2;
+  safetyLimiter.threshold.value = -3;
   safetyLimiter.knee.value = 3;
   safetyLimiter.ratio.value = 20;
   safetyLimiter.attack.value = 0.001;
   safetyLimiter.release.value = 0.05;
-  safetyLimiter.connect(mixDestination);
+
+  const masterHeadroom = audioCtx.createGain();
+  masterHeadroom.gain.value = 0.82;
+
+  safetyLimiter.connect(masterHeadroom);
+  masterHeadroom.connect(mixDestination);
 
   const tabAnalyser = audioCtx.createAnalyser();
   tabAnalyser.fftSize = 128;

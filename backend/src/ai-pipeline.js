@@ -3,9 +3,22 @@ import fs from 'node:fs';
 const ASSEMBLY_API_BASE = 'https://api.assemblyai.com/v2';
 const ASSEMBLY_LLM_URL = 'https://llm-gateway.assemblyai.com/v1/chat/completions';
 const DEFAULT_LLM_MODEL = 'gemma-4-31b';
-const FALLBACK_LLM_MODELS = [
-  'gemma-4-31b',
-  'qwen3.5-4b-32k-fast',
+const FALLBACK_LLM_MODELS = ['gemma-4-31b', 'qwen3.5-4b-32k-fast'];
+const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+const DEFAULT_VOCABULARY = [
+  'Endovantone',
+  'Celestibia',
+  'Recaply',
+  'AWS',
+  'EKS',
+  'RDS',
+  'EC2',
+  'S3',
+  'VPC',
+  'IAM',
+  'Kubernetes',
+  'Docker',
+  'Google Workspace',
 ];
 
 function formatMsTimestamp(ms = 0) {
@@ -23,9 +36,18 @@ function formatDurationLabel(seconds = 0) {
   return `${mins} minute${mins === 1 ? '' : 's'}`;
 }
 
-function formatDateLabel(iso) {
+function formatDateLabel(iso, timeZone = DEFAULT_TIMEZONE) {
   const d = iso ? new Date(iso) : new Date();
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  try {
+    return d.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: timeZone || DEFAULT_TIMEZONE,
+    });
+  } catch {
+    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
 }
 
 function extractJsonObject(raw = '') {
@@ -42,6 +64,88 @@ function extractJsonObject(raw = '') {
   } catch {
     return null;
   }
+}
+
+function parseVocabularyList(raw) {
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.map((w) => String(w || '').trim()).filter(Boolean))];
+  }
+  return [
+    ...new Set(
+      String(raw || '')
+        .split(/[\n,;]+/)
+        .map((w) => w.trim())
+        .filter(Boolean)
+    ),
+  ];
+}
+
+// Split long continuous monologues (> 30s) into clean ~25s clickable sentence segments using word timestamps
+function splitLongUtterance(u, maxChunkMs = 28000) {
+  const startMs = Number(u.start) || 0;
+  const endMs = Number(u.end) || startMs;
+  const speaker = u.speaker ? `Speaker ${u.speaker}` : 'Speaker A';
+  const words = Array.isArray(u.words) ? u.words : [];
+
+  if (endMs - startMs <= 35000 || words.length < 20) {
+    return [
+      {
+        speaker,
+        startMs,
+        endMs,
+        start: formatMsTimestamp(startMs),
+        end: formatMsTimestamp(endMs),
+        text: String(u.text || '').trim(),
+      },
+    ];
+  }
+
+  const chunks = [];
+  let bucket = [];
+  let bucketStart = Number(words[0].start) || startMs;
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    bucket.push(w);
+    const wEnd = Number(w.end) || bucketStart;
+    const elapsed = wEnd - bucketStart;
+    const isSentenceEnd = /[.?!]$/.test(String(w.text || '').trim());
+    const isLast = i === words.length - 1;
+
+    if (isLast || (elapsed >= maxChunkMs && isSentenceEnd) || elapsed >= maxChunkMs + 12000) {
+      const text = bucket
+        .map((x) => String(x.text || '').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (text) {
+        chunks.push({
+          speaker,
+          startMs: bucketStart,
+          endMs: wEnd,
+          start: formatMsTimestamp(bucketStart),
+          end: formatMsTimestamp(wEnd),
+          text,
+        });
+      }
+      bucket = [];
+      if (!isLast) {
+        bucketStart = Number(words[i + 1]?.start) || wEnd;
+      }
+    }
+  }
+
+  return chunks.length
+    ? chunks
+    : [
+        {
+          speaker,
+          startMs,
+          endMs,
+          start: formatMsTimestamp(startMs),
+          end: formatMsTimestamp(endMs),
+          text: String(u.text || '').trim(),
+        },
+      ];
 }
 
 export function applySpeakerMapToReport(report, utterances, speakerMap = {}) {
@@ -108,7 +212,12 @@ export function createAiPipeline({
       typeof stored.autoTranscribe === 'boolean' ? stored.autoTranscribe : true;
     const autoEmailReport =
       typeof stored.autoEmailReport === 'boolean' ? stored.autoEmailReport : true;
-    return { apiKey, model, autoTranscribe, autoEmailReport };
+    const vocabulary =
+      Array.isArray(stored.vocabulary) && stored.vocabulary.length > 0
+        ? stored.vocabulary
+        : parseVocabularyList(env.ASSEMBLYAI_VOCABULARY || DEFAULT_VOCABULARY.join(', '));
+    const timeZone = String(stored.timeZone || env.APP_TIMEZONE || DEFAULT_TIMEZONE).trim();
+    return { apiKey, model, autoTranscribe, autoEmailReport, vocabulary, timeZone };
   }
 
   function getPublicConfig() {
@@ -121,20 +230,29 @@ export function createAiPipeline({
       model: c.model,
       autoTranscribe: c.autoTranscribe,
       autoEmailReport: c.autoEmailReport,
+      vocabulary: c.vocabulary,
+      timeZone: c.timeZone,
     };
   }
 
   function saveConfig(input = {}) {
     const prev = getConfig();
+    const vocab =
+      input.vocabulary !== undefined
+        ? parseVocabularyList(input.vocabulary)
+        : prev.vocabulary;
     const next = {
-      apiKey: input.apiKey && !String(input.apiKey).includes('••••')
-        ? String(input.apiKey).trim()
-        : prev.apiKey,
+      apiKey:
+        input.apiKey && !String(input.apiKey).includes('••••')
+          ? String(input.apiKey).trim()
+          : prev.apiKey,
       model: String(input.model || prev.model || DEFAULT_LLM_MODEL).trim(),
       autoTranscribe:
         typeof input.autoTranscribe === 'boolean' ? input.autoTranscribe : prev.autoTranscribe,
       autoEmailReport:
         typeof input.autoEmailReport === 'boolean' ? input.autoEmailReport : prev.autoEmailReport,
+      vocabulary: vocab.length > 0 ? vocab : DEFAULT_VOCABULARY,
+      timeZone: String(input.timeZone || prev.timeZone || DEFAULT_TIMEZONE).trim(),
     };
     db.prepare(
       `INSERT INTO app_settings (key, value, updated_at)
@@ -155,7 +273,10 @@ export function createAiPipeline({
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        return { ok: false, error: `AssemblyAI rejected API key (HTTP ${res.status}): ${text.slice(0, 140)}` };
+        return {
+          ok: false,
+          error: `AssemblyAI rejected API key (HTTP ${res.status}): ${text.slice(0, 140)}`,
+        };
       }
       return { ok: true, message: `Connected to AssemblyAI (${cfg.model} ready).` };
     } catch (err) {
@@ -168,7 +289,6 @@ export function createAiPipeline({
       const { url } = await store.getPlaybackUrl({ key, download: false });
       return url;
     }
-    // In local dev mode, upload the local file directly to AssemblyAI's secure upload endpoint
     const filePath = store.resolveLocalFile(key);
     const buf = fs.readFileSync(filePath);
     const uploadRes = await fetchImpl(`${ASSEMBLY_API_BASE}/upload`, {
@@ -186,20 +306,27 @@ export function createAiPipeline({
     return uploadData.upload_url;
   }
 
-  async function transcribeWithAssembly(audioUrl, apiKey) {
+  async function transcribeWithAssembly(audioUrl, apiKey, wordBoost = []) {
+    const boostClean = [...new Set(wordBoost.map((w) => String(w || '').trim()).filter((w) => w.length >= 2))].slice(
+      0,
+      100
+    );
+    const payload = {
+      audio_url: audioUrl,
+      speaker_labels: true,
+      language_detection: true,
+      punctuate: true,
+      format_text: true,
+      ...(boostClean.length > 0 ? { word_boost: boostClean, boost_param: 'high' } : {}),
+    };
+
     const createRes = await fetchImpl(`${ASSEMBLY_API_BASE}/transcript`, {
       method: 'POST',
       headers: {
         Authorization: apiKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        audio_url: audioUrl,
-        speaker_labels: true,
-        language_detection: true,
-        punctuate: true,
-        format_text: true,
-      }),
+      body: JSON.stringify(payload),
     });
     const created = await createRes.json().catch(() => ({}));
     if (!createRes.ok || !created.id) {
@@ -207,7 +334,7 @@ export function createAiPipeline({
     }
 
     const transcriptId = created.id;
-    const maxPolls = 180; // up to ~12 min at 4s poll interval
+    const maxPolls = 180;
 
     for (let i = 0; i < maxPolls; i++) {
       const pollRes = await fetchImpl(`${ASSEMBLY_API_BASE}/transcript/${transcriptId}`, {
@@ -219,29 +346,21 @@ export function createAiPipeline({
       }
       if (data.status === 'completed') {
         const rawUtterances = Array.isArray(data.utterances) ? data.utterances : [];
-        let utterances = rawUtterances
-          .filter((u) => String(u.text || '').trim())
-          .map((u) => ({
-            speaker: u.speaker ? `Speaker ${u.speaker}` : 'Speaker A',
-            startMs: Number(u.start) || 0,
-            endMs: Number(u.end) || 0,
-            start: formatMsTimestamp(u.start),
-            end: formatMsTimestamp(u.end),
-            text: String(u.text || '').trim(),
-          }));
+        let utterances = [];
+        for (const u of rawUtterances) {
+          if (!String(u.text || '').trim()) continue;
+          utterances.push(...splitLongUtterance(u));
+        }
 
         if (utterances.length === 0 && String(data.text || '').trim()) {
           const endMs = Math.round((Number(data.audio_duration) || 0) * 1000);
-          utterances = [
-            {
-              speaker: 'Speaker A',
-              startMs: 0,
-              endMs,
-              start: '00:00:00',
-              end: formatMsTimestamp(endMs),
-              text: String(data.text).trim(),
-            },
-          ];
+          utterances = splitLongUtterance({
+            speaker: 'A',
+            start: 0,
+            end: endMs,
+            text: String(data.text).trim(),
+            words: Array.isArray(data.words) ? data.words : [],
+          });
         }
 
         return {
@@ -261,14 +380,35 @@ export function createAiPipeline({
     throw new Error('AssemblyAI transcription timed out');
   }
 
-  async function generateReportWithGateway({ title, organizer, dateLabel, durationLabel, utterances, fullText, cfg }) {
+  async function generateReportWithGateway({
+    title,
+    organizer,
+    callParticipants = [],
+    vocabulary = [],
+    dateLabel,
+    durationLabel,
+    utterances,
+    fullText,
+    cfg,
+  }) {
     const uniqueSpeakers = [...new Set(utterances.map((u) => u.speaker))];
     if (!fullText || utterances.length === 0) {
+      const parts =
+        callParticipants.length > 0
+          ? callParticipants.map((name, idx) => ({
+              speaker: `Speaker ${String.fromCharCode(65 + idx)}`,
+              name,
+              role: idx === 0 ? 'Organizer' : 'Participant',
+            }))
+          : organizer
+            ? [{ speaker: 'Speaker A', name: organizer, role: 'Organizer' }]
+            : [];
       return {
         summary: 'No spoken dialogue was detected in this recording.',
-        participants: organizer ? [{ speaker: 'Speaker A', name: organizer, role: 'Organizer' }] : [],
+        participants: parts,
         keyDecisions: [],
         actionItems: [],
+        suggestedSpeakerMap: {},
       };
     }
 
@@ -277,34 +417,40 @@ export function createAiPipeline({
       .map((u) => `[${u.start} - ${u.end}] ${u.speaker}: ${u.text}`)
       .join('\n');
 
-    const systemPrompt = `You are Recaply's executive meeting analyst. Given a meeting transcript with speaker labels, generate a concise, professional Recaply Meeting Report in strict JSON ONLY (no markdown, no explanation).
+    const systemPrompt = `You are Recaply's executive meeting analyst. Given a meeting transcript with speaker labels and the real participant names from the call, generate a crisp, accurate Recaply Meeting Report in strict JSON ONLY (no markdown, no explanation).
 
 Return ONLY valid JSON matching this exact schema:
 {
-  "summary": "2 to 3 clear sentences summarizing what the meeting covered, core topics, and outcomes.",
+  "summary": "2 to 3 clear sentences summarizing what the meeting covered, core topics, and outcomes. Use the speaker's real name if known.",
   "participants": [
-    { "speaker": "Speaker A", "name": "Real name if mentioned, otherwise Speaker A", "role": "Role/team if mentioned, otherwise Participant" }
+    { "speaker": "Speaker A", "name": "Real participant name", "role": "Role/team if clear from context, otherwise Participant" }
   ],
+  "speakerMap": {
+    "Speaker A": "Real participant name"
+  },
   "keyDecisions": [
     "Clear concise decision sentence 1.",
     "Clear concise decision sentence 2."
   ],
   "actionItems": [
-    { "task": "Short task title", "owner": "Speaker/Person responsible", "deadline": "Date or timeframe if mentioned, otherwise TBD" }
+    { "task": "Short task title", "owner": "Real participant name or Speaker label", "deadline": "Date or timeframe if mentioned, otherwise TBD" }
   ]
 }
 
 Rules:
+- Map speaker labels (Speaker A, Speaker B, ...) to the real call participant names whenever possible. If only 1 speaker spoke and an Organizer or Call Participant is listed, map Speaker A to the Organizer/Presenter's real name.
+- Include ALL known Call Participants in the "participants" array even if some only listened.
+- Fix obvious speech-to-text mishearings using the Custom Vocabulary list (for example, if a product/service name like "Endovantone" or "RDS" was phonetically transcribed as "Endo21", "Endo 1.1", "end of the network", or "our place", write the correct term in the summary, decisions, and action items!).
 - Never fabricate decisions or deadlines that were not discussed.
-- If no formal decisions were made, provide 1-2 key takeaways or an empty array.
-- If no explicit action items were assigned, return an empty array [].
 - Keep wording crisp, professional, and executive-ready.`;
 
     const userPrompt = `Meeting Title: ${title}
 Date: ${dateLabel}
 Duration: ${durationLabel}
-Organizer: ${organizer}
-Detected Speakers: ${uniqueSpeakers.join(', ')}
+Organizer / Host: ${organizer}
+Live Call Participants Captured from Meeting: ${callParticipants.length ? callParticipants.join(', ') : organizer}
+Custom Vocabulary / Product Names: ${vocabulary.join(', ')}
+Detected Speech Speakers: ${uniqueSpeakers.join(', ')}
 
 Transcript:
 ${transcriptBlock}`;
@@ -323,7 +469,7 @@ ${transcriptBlock}`;
         body: JSON.stringify({
           model,
           temperature: 0.2,
-          max_tokens: 1400,
+          max_tokens: 1500,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -352,7 +498,25 @@ ${transcriptBlock}`;
         participants: uniqueSpeakers.map((sp) => ({ speaker: sp, name: sp, role: 'Participant' })),
         keyDecisions: [],
         actionItems: [],
+        suggestedSpeakerMap: {},
       };
+    }
+
+    const suggestedSpeakerMap = {};
+    if (parsed.speakerMap && typeof parsed.speakerMap === 'object') {
+      for (const [k, v] of Object.entries(parsed.speakerMap)) {
+        const cleanVal = String(v || '').trim();
+        if (cleanVal && cleanVal !== k) suggestedSpeakerMap[k] = cleanVal;
+      }
+    }
+    // Single-speaker smart fallback: if only Speaker A spoke and no name was mapped, use organizer/host name
+    if (
+      uniqueSpeakers.length === 1 &&
+      !suggestedSpeakerMap[uniqueSpeakers[0]] &&
+      organizer &&
+      organizer !== 'Recaply Admin'
+    ) {
+      suggestedSpeakerMap[uniqueSpeakers[0]] = organizer;
     }
 
     return {
@@ -363,7 +527,7 @@ ${transcriptBlock}`;
             name: String(p.name || p.speaker || 'Speaker A').trim(),
             role: String(p.role || 'Participant').trim(),
           }))
-        : uniqueSpeakers.map((sp) => ({ speaker: sp, name: sp, role: 'Participant' })),
+        : uniqueSpeakers.map((sp) => ({ speaker: sp, name: suggestedSpeakerMap[sp] || sp, role: 'Participant' })),
       keyDecisions: Array.isArray(parsed.keyDecisions)
         ? parsed.keyDecisions.map((d) => String(d || '').trim()).filter(Boolean)
         : [],
@@ -376,10 +540,12 @@ ${transcriptBlock}`;
             }))
             .filter((a) => a.task)
         : [],
+      suggestedSpeakerMap,
     };
   }
 
   async function sendReportEmailsForRow(row, report, utterances, recipientsOverride = null, baseUrl = publicBaseUrl) {
+    const cfg = getConfig();
     let speakerMap = {};
     try {
       speakerMap = JSON.parse(row.speaker_map_json || '{}');
@@ -396,8 +562,11 @@ ${transcriptBlock}`;
       ? [...new Set(recipientsOverride.map((e) => String(e || '').trim().toLowerCase()).filter((e) => e.includes('@')))]
       : [...new Set([row.owner_email, ...shares].filter((e) => e && e.includes('@')))];
 
-    const watchUrl = `${baseUrl.replace(/\/+$/, '')}/r/${row.share_token}`;
-    const dateLabel = formatDateLabel(row.created_at);
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const watchUrl = `${cleanBase}/r/${row.share_token}`;
+    const logoUrl = `${cleanBase}/logo.png`;
+    const tz = row.time_zone || cfg.timeZone || DEFAULT_TIMEZONE;
+    const dateLabel = formatDateLabel(row.created_at, tz);
     const durationLabel = formatDurationLabel(row.duration_seconds);
     const participantsCount =
       resolved.report?.participants?.length ||
@@ -419,6 +588,7 @@ ${transcriptBlock}`;
         transcriptPreview: resolved.utterances.slice(0, 6),
         totalUtterances: resolved.utterances.length,
         watchUrl,
+        logoUrl,
       });
       results.push({ to, ...r });
     }
@@ -436,16 +606,30 @@ ${transcriptBlock}`;
     activeJobs.add(key);
     try {
       let existingUtterances = [];
+      let callParticipants = [];
+      let existingSpeakerMap = {};
       try {
         existingUtterances = JSON.parse(row.transcript_json || '[]');
       } catch {
         existingUtterances = [];
       }
+      try {
+        callParticipants = JSON.parse(row.participants_json || '[]');
+      } catch {
+        callParticipants = [];
+      }
+      try {
+        existingSpeakerMap = JSON.parse(row.speaker_map_json || '{}');
+      } catch {
+        existingSpeakerMap = {};
+      }
+
+      const wordBoost = [...cfg.vocabulary, ...callParticipants];
+      const tz = row.time_zone || cfg.timeZone || DEFAULT_TIMEZONE;
 
       let tr;
       let durationSeconds = row.duration_seconds || 0;
 
-      // Reuse already-saved AssemblyAI transcript when retrying summary (saves credits & finishes in ~3s!)
       if (!forceRetranscribe && row.transcript && existingUtterances.length > 0) {
         db.prepare(`UPDATE recordings SET ai_status = 'summarizing', ai_error = '' WHERE object_key = ?`).run(key);
         tr = {
@@ -457,7 +641,7 @@ ${transcriptBlock}`;
       } else {
         db.prepare(`UPDATE recordings SET ai_status = 'transcribing', ai_error = '' WHERE object_key = ?`).run(key);
         const audioUrl = await resolveAudioUrlForAssembly(key, cfg.apiKey);
-        tr = await transcribeWithAssembly(audioUrl, cfg.apiKey);
+        tr = await transcribeWithAssembly(audioUrl, cfg.apiKey, wordBoost);
         durationSeconds =
           row.duration_seconds > 0 ? row.duration_seconds : Math.round(tr.audioDuration || 0);
 
@@ -469,19 +653,23 @@ ${transcriptBlock}`;
         ).run(tr.transcriptId, tr.text, JSON.stringify(tr.utterances), durationSeconds, key);
       }
 
-      const report = await generateReportWithGateway({
+      const generated = await generateReportWithGateway({
         title: row.title,
         organizer: row.owner_name || row.owner_email,
-        dateLabel: formatDateLabel(row.created_at),
+        callParticipants,
+        vocabulary: cfg.vocabulary,
+        dateLabel: formatDateLabel(row.created_at, tz),
         durationLabel: formatDurationLabel(durationSeconds),
         utterances: tr.utterances,
         fullText: tr.text,
         cfg,
       });
 
+      const { suggestedSpeakerMap = {}, ...report } = generated;
+      const mergedSpeakerMap = { ...suggestedSpeakerMap, ...existingSpeakerMap };
+
       const completedAt = new Date().toISOString();
 
-      // Sync AI action items into action_items_json if user hasn't manually created any yet
       let existingManualActions = [];
       try {
         existingManualActions = JSON.parse(row.action_items_json || '[]');
@@ -500,9 +688,10 @@ ${transcriptBlock}`;
 
       db.prepare(
         `UPDATE recordings
-         SET ai_status = 'completed', ai_error = '', ai_report_json = ?, ai_completed_at = ?, action_items_json = ?
+         SET ai_status = 'completed', ai_error = '', ai_report_json = ?, speaker_map_json = ?,
+             ai_completed_at = ?, action_items_json = ?
          WHERE object_key = ?`
-      ).run(JSON.stringify(report), completedAt, nextActionsJson, key);
+      ).run(JSON.stringify(report), JSON.stringify(mergedSpeakerMap), completedAt, nextActionsJson, key);
 
       const shouldEmail = sendEmail !== null ? Boolean(sendEmail) : cfg.autoEmailReport;
       if (shouldEmail) {
@@ -512,7 +701,7 @@ ${transcriptBlock}`;
         }
       }
 
-      return { ok: true, report, utterances: tr.utterances };
+      return { ok: true, report, utterances: tr.utterances, speakerMap: mergedSpeakerMap };
     } catch (err) {
       db.prepare(`UPDATE recordings SET ai_status = 'failed', ai_error = ? WHERE object_key = ?`).run(
         String(err.message || err).slice(0, 500),

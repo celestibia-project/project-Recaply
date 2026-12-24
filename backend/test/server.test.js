@@ -54,7 +54,7 @@ test('Full multi-user auth, invite -> set password, upload, isolation, share, ex
     assert.equal(health.retentionDays, 7);
 
     const extLatest = await fetch(`${base}/v1/extension/latest`).then((r) => r.json());
-    assert.equal(extLatest.version, '2.2.1');
+    assert.equal(extLatest.version, '2.2.2');
 
     const zipRes = await fetch(`${base}/v1/extension/download/recaply-extension.zip`);
     assert.equal(zipRes.status, 200);

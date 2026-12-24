@@ -104,6 +104,8 @@ export function createDb(dbPath) {
   if (!recCols.has('ai_report_json')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_report_json TEXT NOT NULL DEFAULT 'null';`);
   if (!recCols.has('speaker_map_json')) db.exec(`ALTER TABLE recordings ADD COLUMN speaker_map_json TEXT NOT NULL DEFAULT '{}';`);
   if (!recCols.has('ai_completed_at')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_completed_at TEXT;`);
+  if (!recCols.has('participants_json')) db.exec(`ALTER TABLE recordings ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]';`);
+  if (!recCols.has('time_zone')) db.exec(`ALTER TABLE recordings ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'Asia/Kolkata';`);
 
   return db;
 }
@@ -134,6 +136,8 @@ export function serializeRecording(row, shares = []) {
     aiError: row.ai_error || '',
     aiReport: safeParse(row.ai_report_json, null),
     speakerMap: safeParse(row.speaker_map_json, {}),
+    callParticipants: safeParse(row.participants_json, []),
+    timeZone: row.time_zone || 'Asia/Kolkata',
     aiCompletedAt: row.ai_completed_at || null,
     shareToken: row.share_token,
     retentionDays: row.retention_days,

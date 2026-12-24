@@ -16,6 +16,7 @@ function buildMeetingReportEmailHtml({
   transcriptPreview = [],
   totalUtterances = 0,
   watchUrl,
+  logoUrl = 'https://recaply.celestibia.com/logo.png',
 }) {
   const participantsHtml = participants.length
     ? `<ul style="margin:8px 0 0;padding-left:20px;color:#1E293B;font-size:14px;line-height:1.7;">
@@ -86,8 +87,11 @@ function buildMeetingReportEmailHtml({
     <div style="padding:24px 28px 18px;border-bottom:1px solid #F1F5F9;">
       <table style="width:100%;border-collapse:collapse;">
         <tr>
-          <td style="font-size:14px;font-weight:700;color:#0F172A;">Recaply — Meeting Report</td>
-          <td style="text-align:right;">
+          <td style="vertical-align:middle;">
+            <img src="${escHtml(logoUrl)}" width="28" height="28" alt="Recaply" style="width:28px;height:28px;border-radius:7px;vertical-align:middle;margin-right:9px;display:inline-block;" />
+            <span style="font-size:15px;font-weight:700;color:#0F172A;vertical-align:middle;">Recaply — Meeting Report</span>
+          </td>
+          <td style="text-align:right;vertical-align:middle;">
             <span style="display:inline-block;padding:4px 12px;border-radius:999px;background:#ECFDF5;color:#047857;font-size:12px;font-weight:600;">Completed</span>
           </td>
         </tr>
@@ -133,15 +137,15 @@ function buildMeetingReportEmailHtml({
 </html>`;
 }
 
-function wrapEmailHtml({ heading, preheader, bodyHtml, ctaLabel, ctaUrl, footerNote }) {
+function wrapEmailHtml({ heading, preheader, bodyHtml, ctaLabel, ctaUrl, footerNote, logoUrl = 'https://recaply.celestibia.com/logo.png' }) {
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:24px;background:#F6F8FC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0F172A;">
   <div style="max-width:520px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:16px;overflow:hidden;">
-    <div style="padding:22px 28px;border-bottom:1px solid #F1F5F9;display:flex;align-items:center;gap:10px;">
-      <span style="display:inline-block;width:12px;height:12px;border-radius:999px;background:#1D63ED;"></span>
-      <strong style="font-size:17px;color:#0F172A;letter-spacing:-0.02em;">Recaply</strong>
+    <div style="padding:20px 28px;border-bottom:1px solid #F1F5F9;">
+      <img src="${escHtml(logoUrl)}" width="28" height="28" alt="Recaply" style="width:28px;height:28px;border-radius:7px;vertical-align:middle;margin-right:10px;display:inline-block;" />
+      <strong style="font-size:17px;color:#0F172A;letter-spacing:-0.02em;vertical-align:middle;">Recaply</strong>
     </div>
     <div style="padding:28px;">
       <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#0F172A;">${heading}</h1>

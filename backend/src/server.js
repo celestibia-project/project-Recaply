@@ -581,14 +581,19 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
         stored.expiresAt ||
         new Date(Date.now() + (store.retentionDays || 7) * 24 * 60 * 60 * 1000).toISOString();
 
+      const cleanParticipants = Array.isArray(metadata.participants)
+        ? [...new Set(metadata.participants.map((p) => String(p || '').trim()).filter((p) => p.length >= 2 && p.length <= 80))].slice(0, 30)
+        : [];
+      const recTimeZone = String(metadata.timeZone || env.APP_TIMEZONE || 'Asia/Kolkata').slice(0, 64);
+
       database
         .prepare(
           `INSERT INTO recordings (
             id, object_key, bucket, owner_id, owner_email, owner_name,
             title, platform, platform_label, duration_seconds, duration_formatted,
-            size_bytes, parts_count, is_audio_only, markers_json, share_token,
-            retention_days, created_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            size_bytes, parts_count, is_audio_only, markers_json, participants_json, time_zone,
+            share_token, retention_days, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           recId,
@@ -606,6 +611,8 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
           parts.length,
           metadata.isAudioOnly ? 1 : 0,
           JSON.stringify(Array.isArray(metadata.markers) ? metadata.markers : []),
+          JSON.stringify(cleanParticipants),
+          recTimeZone,
           shareToken,
           store.retentionDays || 7,
           now,
@@ -684,7 +691,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
   });
 
   app.post('/v1/recordings/ai/regenerate', requireAuth, async (req, res) => {
-    const { key, sendEmail = false } = req.body || {};
+    const { key, sendEmail = false, forceRetranscribe = false } = req.body || {};
     if (!key) return res.status(400).json({ error: 'key is required' });
     const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
     if (!row) return res.status(404).json({ error: 'Recording not found' });
@@ -697,7 +704,10 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     database.prepare(`UPDATE recordings SET ai_status = 'transcribing', ai_error = '' WHERE object_key = ?`).run(key);
     const reqBase = getBaseUrl(req);
     setImmediate(() => {
-      ai.processRecordingByKey(key, reqBase, { sendEmail: Boolean(sendEmail) }).catch(() => {});
+      ai.processRecordingByKey(key, reqBase, {
+        sendEmail: Boolean(sendEmail),
+        forceRetranscribe: Boolean(forceRetranscribe),
+      }).catch(() => {});
     });
     const fresh = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
     return res.json({ ok: true, recording: serializeRecording(fresh, getSharesForKey(key)) });

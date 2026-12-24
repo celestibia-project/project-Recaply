@@ -207,7 +207,7 @@ function renderState() {
     cloudDot.className = 'cloud-dot';
     cloudStatus.textContent =
       (settings.captureMode || 'screen') === 'screen'
-        ? 'Captures shared screen, slides & digital meeting audio'
+        ? 'Tip: Pick "Entire Screen" in Chrome’s prompt to capture screen shares'
         : '1-click capture of active Meet, Zoom Web, or Teams tab';
   }
 

@@ -48,6 +48,68 @@
   let latestStatus = 'idle';
   let dockBehavior = 'prompt';
   let callEndedNotified = false;
+  const seenParticipants = new Set();
+  let lastParticipantsKey = '';
+
+  const UI_LABEL_BLOCKLIST = /^(you|yourself|me|presentation|you're presenting|presenting|pin|unpin|mute|unmute|more options|host|guest|meeting|call|audio|video|camera|microphone|captions|chat|people|participants|activities|settings|leave call|rejoin|return to home screen)$/i;
+
+  function cleanParticipantName(raw = '') {
+    let s = String(raw || '')
+      .replace(/\(you\)/gi, '')
+      .replace(/\(presenting.*?\)/gi, '')
+      .replace(/,?\s*presenting$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (s.length < 2 || s.length > 60) return '';
+    if (UI_LABEL_BLOCKLIST.test(s)) return '';
+    if (/^\d{1,2}:\d{2}/.test(s)) return '';
+    if (/[{}\[\]<>]/.test(s)) return '';
+    return s;
+  }
+
+  function detectCallParticipants() {
+    const hostName = window.location.hostname.toLowerCase();
+    const selectors = [];
+
+    if (hostName === 'meet.google.com') {
+      selectors.push(
+        '[data-self-name]',
+        '[data-participant-id] [data-self-name]',
+        '.zWGUib',
+        '.XEazBc',
+        '.ZjFb7c',
+        '[role="listitem"] span[dir="auto"]'
+      );
+    } else if (hostName.endsWith('zoom.us')) {
+      selectors.push('.video-avatar__avatar-name', '.participants-item__display-name', '.footer-button__button-label');
+    } else if (hostName === 'teams.microsoft.com' || hostName === 'teams.live.com') {
+      selectors.push('[data-tid="participant-display-name"]', '[data-cid="roster-participant"] span');
+    }
+
+    for (const sel of selectors) {
+      let nodes;
+      try {
+        nodes = document.querySelectorAll(sel);
+      } catch {
+        continue;
+      }
+      for (const el of nodes) {
+        const raw = el.getAttribute('data-self-name') || el.textContent || '';
+        const cleaned = cleanParticipantName(raw);
+        if (cleaned) seenParticipants.add(cleaned);
+      }
+    }
+    return Array.from(seenParticipants);
+  }
+
+  function reportParticipantsIfChanged() {
+    if (latestStatus !== 'recording' && latestStatus !== 'paused') return;
+    const list = detectCallParticipants();
+    const key = list.join('|');
+    if (!key || key === lastParticipantsKey) return;
+    lastParticipantsKey = key;
+    chrome.runtime.sendMessage({ type: 'MEETING_PARTICIPANTS', participants: list }).catch(() => {});
+  }
 
   // --- Detect if user has left/ended the meeting (to auto-stop & mute cleanly) ---
   function detectCallEnded() {
@@ -207,10 +269,15 @@
     });
   }
 
-  // Gentle 750ms check while actively recording (catches DOM-only changes + call-ended screens at near-zero CPU)
+  // Gentle 750ms check while actively recording (catches DOM-only changes, participant names & call-ended screens)
+  let pollCount = 0;
   setInterval(() => {
     if (latestStatus === 'recording' || latestStatus === 'paused') {
       reportMeetingMicState(false);
+      pollCount += 1;
+      if (pollCount % 3 === 1) {
+        reportParticipantsIfChanged();
+      }
     }
   }, 750);
 
@@ -265,17 +332,20 @@
         if (latestStatus === 'idle') {
           callEndedNotified = false;
           lastReportedKey = '';
+          seenParticipants.clear();
+          lastParticipantsKey = '';
         }
         render();
         // Only sync once on transition INTO recording (breaks the previous infinite IPC ping-pong loop!)
         if (latestStatus === 'recording' && prevStatus === 'idle') {
           reportMeetingMicState(true);
+          reportParticipantsIfChanged();
         }
       }
       return false;
     }
     if (msg?.type === 'QUERY_MEETING_MIC_STATE') {
-      sendResponse(detectMeetingMicState());
+      sendResponse({ ...detectMeetingMicState(), participants: detectCallParticipants() });
       return false;
     }
     return false;

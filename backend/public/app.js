@@ -483,9 +483,18 @@ async function renderPlayer(directRec = null) {
   renderDetailTab(rec, video);
 }
 
-function formatReportDateLong(iso) {
+function formatReportDateLong(iso, timeZone = 'Asia/Kolkata') {
   const d = iso ? new Date(iso) : new Date();
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  try {
+    return d.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: timeZone || 'Asia/Kolkata',
+    });
+  } catch {
+    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
 }
 
 function formatDurationWords(secs = 0) {
@@ -546,7 +555,7 @@ function renderReportTab(rec, video) {
           <span class="report-badge running">${esc(status === 'transcribing' ? 'Transcribing…' : 'Generating Notes…')}</span>
         </div>
         <h2 class="report-title">${esc(rec.title)}</h2>
-        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
+        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt, rec.timeZone))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
         <div style="padding:32px 12px;text-align:center;color:#475569;">
           <div style="font-weight:600;margin-bottom:6px;">${esc(label)}</div>
           <div style="font-size:13px;color:#64748B;">This page updates automatically as soon as your transcript &amp; AI notes are ready.</div>
@@ -566,7 +575,7 @@ function renderReportTab(rec, video) {
           <span class="report-badge ${status === 'failed' ? 'failed' : ''}" style="${status === 'failed' ? '' : 'background:#F1F5F9;color:#475569;'}">${status === 'failed' ? 'Failed' : 'Ready to Generate'}</span>
         </div>
         <h2 class="report-title">${esc(rec.title)}</h2>
-        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
+        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt, rec.timeZone))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
         ${rec.aiError ? `<div class="inline-alert" style="margin-top:16px;">${esc(rec.aiError)}</div>` : ''}
         <div style="padding:26px 8px 8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;">
           <div style="font-size:13.5px;color:#475569;max-width:480px;">
@@ -655,7 +664,7 @@ function renderReportTab(rec, video) {
         <span class="report-badge completed">Completed</span>
       </div>
       <h2 class="report-title">${esc(rec.title)}</h2>
-      <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))} · ${participantsCount} participant${participantsCount === 1 ? '' : 's'}</div>
+      <div class="report-meta">${esc(formatReportDateLong(rec.completedAt, rec.timeZone))} · ${esc(formatDurationWords(rec.durationSeconds))} · ${participantsCount} participant${participantsCount === 1 ? '' : 's'}</div>
 
       <div class="report-section">
         <div class="report-h" style="margin-bottom:8px;">Meeting summary</div>
@@ -798,11 +807,11 @@ function renderReportTab(rec, video) {
   });
 
   document.getElementById('btn-regen-report')?.addEventListener('click', async () => {
-    if (!confirm('Re-run AssemblyAI transcription & Meeting Report generation for this recording?')) return;
+    if (!confirm('Re-run AssemblyAI transcription & Meeting Report with latest vocabulary for this recording?')) return;
     try {
       const res = await api('/v1/recordings/ai/regenerate', {
         method: 'POST',
-        body: { key: rec.key, sendEmail: false },
+        body: { key: rec.key, sendEmail: false, forceRetranscribe: true },
       });
       Object.assign(rec, res.recording);
       syncRecInState(res.recording);
@@ -955,6 +964,9 @@ async function loadAdmin() {
       ? `Saved (${aiCfg.maskedKey}) — leave blank to keep`
       : 'Enter your AssemblyAI API key';
     document.getElementById('ai-model').value = aiCfg.model || 'gemma-4-31b';
+    document.getElementById('ai-vocabulary').value = Array.isArray(aiCfg.vocabulary)
+      ? aiCfg.vocabulary.join(', ')
+      : '';
     document.getElementById('ai-auto-transcribe').checked = aiCfg.autoTranscribe !== false;
     document.getElementById('ai-auto-email').checked = aiCfg.autoEmailReport !== false;
     const aiChip = document.getElementById('ai-status-chip');
@@ -1366,6 +1378,7 @@ document.getElementById('form-ai').addEventListener('submit', async (e) => {
       body: {
         apiKey: document.getElementById('ai-api-key').value.trim(),
         model: document.getElementById('ai-model').value,
+        vocabulary: document.getElementById('ai-vocabulary').value.trim(),
         autoTranscribe: document.getElementById('ai-auto-transcribe').checked,
         autoEmailReport: document.getElementById('ai-auto-email').checked,
       },

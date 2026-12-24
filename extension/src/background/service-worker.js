@@ -25,6 +25,7 @@ let state = {
   captureMode: 'screen',
   meetingMicMuted: false,
   meetingMicDetected: false,
+  participants: [],
   markers: [],
   micWarning: null,
   lastError: null,
@@ -433,6 +434,7 @@ async function startRecording({ tabId, titleOverride, captureModeOverride } = {}
     rnnoiseActive: Boolean(offscreenRes.data.rnnoiseActive),
     meetingMicMuted: Boolean(offscreenRes.data.meetingMicMuted),
     meetingMicDetected: Boolean(offscreenRes.data.meetingMicDetected),
+    participants: Array.isArray(initialMic?.participants) ? [...initialMic.participants] : [],
     markers: [],
     micWarning: offscreenRes.data.micWarning || null,
     lastError: null,
@@ -467,6 +469,7 @@ async function stopRecording() {
 
   const durationSeconds = state.elapsedSeconds;
   const markers = [...state.markers];
+  const participants = [...(state.participants || [])];
   const prevTabId = state.tabId;
 
   state.status = 'finalizing';
@@ -482,6 +485,8 @@ async function stopRecording() {
         durationSeconds,
         durationFormatted: formatDuration(durationSeconds),
         markers,
+        participants,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
       },
     });
     await closeOffscreenDocument();
@@ -609,6 +614,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 .catch(() => {});
               broadcastState(false);
             }
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'MEETING_PARTICIPANTS': {
+          if (state.status !== 'idle' && sender.tab?.id && sender.tab.id === state.tabId && Array.isArray(msg.participants)) {
+            const merged = new Set([...(state.participants || []), ...msg.participants]);
+            state.participants = Array.from(merged).slice(0, 30);
           }
           sendResponse({ ok: true });
           break;

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Recaply — Meeting Recorder",
   "short_name": "Recaply",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4KwC9785BzDDWeQpTdEwUjpJb5ncgmky1jMibzvRlbOL+Qoydj1NrSzO5zcsH7IdSAbUhBhV6El+oxc5BNFl9RNGJOag3nuZtC5qu2gw70TFFcHKK3oqPowQ7SSQoBnRtD0vBvsWZO9ZMm8ABz5FV1uuyAKgkps6KOlq9/e77K8BpJTQmfggOup4VTmr2m4v62IONfYXsQsd9Wp0qAmgY0cxJ3Bxtg5DWrPUOKxxH/cUYgzymZ9bBTd8kWfWTnuN7b0s78tPiydvM9x2W6ybHCC2EUeDXRIrQ4EyHrVcEO/OXAaCa74j0WnPHsUcBLyw+tYByi2p77IQGp8F9OMU7wIDAQAB",
   "description": "Record Google Meet, Zoom Web, and Microsoft Teams calls with full screen sharing, AI noise suppression, and team audio synced to Recaply.",
   "content_security_policy": {
