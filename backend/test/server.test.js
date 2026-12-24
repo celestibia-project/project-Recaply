@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/server.js';
 import { LocalStorageAdapter, buildObjectKey } from '../src/storage.js';
+import { createAiPipeline } from '../src/ai-pipeline.js';
 
 test('buildObjectKey isolates per-user S3 keys cleanly', () => {
   const key = buildObjectKey({
@@ -227,6 +228,166 @@ test('Full multi-user auth, invite -> set password, upload, isolation, share, ex
       headers: { Authorization: `Bearer ${adminLogin.token}` },
     }).then((r) => r.json());
     assert.equal(adminAfterPurge.recordings.length, 0);
+  } finally {
+    server.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AssemblyAI transcription, LLM Gateway Meeting Report, speaker rename, and email report flow', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recaply-ai-test-'));
+  const storage = new LocalStorageAdapter({
+    baseDir: path.join(tmpDir, 's3'),
+    bucket: 'recaply-test-bucket',
+    retentionDays: 7,
+  });
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.endsWith('/v2/upload')) {
+      return new Response(JSON.stringify({ upload_url: 'https://cdn.assemblyai.com/upload/mock-audio' }), { status: 200 });
+    }
+    if (u.endsWith('/v2/transcript') && opts.method === 'POST') {
+      return new Response(JSON.stringify({ id: 'tr-mock-123', status: 'queued' }), { status: 200 });
+    }
+    if (u.includes('/v2/transcript/tr-mock-123')) {
+      return new Response(
+        JSON.stringify({
+          id: 'tr-mock-123',
+          status: 'completed',
+          audio_duration: 185,
+          language_code: 'en',
+          text: 'We need to finalize the AWS migration architecture before deployment. I will complete the security review by Dec 27.',
+          utterances: [
+            { speaker: 'A', start: 135000, end: 162000, text: 'We need to finalize the AWS migration architecture before deployment.' },
+            { speaker: 'B', start: 163000, end: 185000, text: 'I will complete the security review by Dec 27.' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('llm-gateway.assemblyai.com/v1/chat/completions')) {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: 'Discussion covered AWS migration architecture and security review timelines.',
+                  participants: [
+                    { speaker: 'Speaker A', name: 'Employee A', role: 'Engineering' },
+                    { speaker: 'Speaker B', name: 'Employee B', role: 'DevOps' },
+                  ],
+                  keyDecisions: ['Finalize migration architecture.'],
+                  actionItems: [{ task: 'Security review', owner: 'Speaker B', deadline: '27 Dec' }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/v2/transcript?limit=1')) {
+      return new Response(JSON.stringify({ transcripts: [] }), { status: 200 });
+    }
+    throw new Error(`Unexpected mockFetch URL: ${u}`);
+  };
+
+  const app = createApp({
+    storage,
+    env: {
+      STORAGE_MODE: 'local',
+      DATA_DIR: path.join(tmpDir, 'db'),
+      APP_BASE_URL: 'https://recaply.celestibia.com',
+      ADMIN_EMAIL: 'admin@celestibia.com',
+      ADMIN_PASSWORD: 'AdminPassword123!',
+      JWT_SECRET: 'test-ai-secret-12345',
+    },
+  });
+
+  // Inject deterministic mock fetch into AI pipeline
+  const mockedAi = createAiPipeline({
+    db: app.locals.db,
+    store: storage,
+    mail: {
+      sendMeetingReport: async () => ({ sent: true, messageId: 'mock-msg-1' }),
+    },
+    env: { ASSEMBLYAI_API_KEY: 'test-key-12345' },
+    fetchImpl: mockFetch,
+    pollIntervalMs: 10,
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const login = await fetch(`${base}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@celestibia.com', password: 'AdminPassword123!' }),
+    }).then((r) => r.json());
+
+    // Admin AI config save
+    const saveAi = await fetch(`${base}/v1/admin/ai`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({ apiKey: 'test-key-12345', model: 'claude-haiku-4-5-20251001', autoTranscribe: false }),
+    }).then((r) => r.json());
+    assert.equal(saveAi.ok, true);
+    assert.equal(saveAi.ai.configured, true);
+
+    // Upload a recording
+    const init = await fetch(`${base}/v1/s3/multipart/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({ platform: 'meet', title: 'AWS Migration Discussion' }),
+    }).then((r) => r.json());
+    const { url: partUrl } = await fetch(`${base}/v1/s3/multipart/part-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({ key: init.key, uploadId: init.uploadId, partNumber: 1 }),
+    }).then((r) => r.json());
+    const putRes = await fetch(partUrl.replace('https://recaply.celestibia.com', base), {
+      method: 'PUT',
+      body: Buffer.from('WEBM_AUDIO_MOCK'),
+    });
+    await fetch(`${base}/v1/s3/multipart/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({
+        key: init.key,
+        uploadId: init.uploadId,
+        parts: [{ PartNumber: 1, ETag: putRes.headers.get('ETag') }],
+        metadata: { title: 'AWS Migration Discussion', platform: 'meet', durationSeconds: 185 },
+      }),
+    });
+
+    // Run mocked AssemblyAI pipeline end-to-end
+    const result = await mockedAi.processRecordingByKey(init.key, base);
+    assert.equal(result.ok, true);
+    assert.equal(result.report.keyDecisions[0], 'Finalize migration architecture.');
+    assert.equal(result.utterances.length, 2);
+
+    // Verify detail endpoint returns completed AI report & transcript
+    const detail = await fetch(`${base}/v1/recordings/detail?key=${encodeURIComponent(init.key)}`, {
+      headers: { Authorization: `Bearer ${login.token}` },
+    }).then((r) => r.json());
+    assert.equal(detail.recording.aiStatus, 'completed');
+    assert.equal(detail.recording.aiReport.actionItems[0].task, 'Security review');
+    assert.equal(detail.recording.transcriptUtterances[0].start, '00:02:15');
+
+    // Verify speaker rename endpoint
+    const renamed = await fetch(`${base}/v1/recordings/speakers`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({ key: init.key, speakerMap: { 'Speaker A': 'Shitalkumar' } }),
+    }).then((r) => r.json());
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.recording.speakerMap['Speaker A'], 'Shitalkumar');
   } finally {
     server.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

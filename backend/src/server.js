@@ -17,6 +17,7 @@ import {
   verifyJwt,
 } from './auth.js';
 import { createMailer } from './mailer.js';
+import { createAiPipeline } from './ai-pipeline.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -32,7 +33,7 @@ function readExtensionVersion(extensionDir) {
   }
 }
 
-export function createApp({ storage, db, mailer, extensionDir, env = process.env } = {}) {
+export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env = process.env } = {}) {
   const store = storage || createStorageFromEnv(env);
   const dataDir = env.DATA_DIR || path.resolve(process.cwd(), 'data');
   const database = db || createDb(path.join(dataDir, 'recaply.sqlite'));
@@ -43,6 +44,7 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
     env.JWT_SECRET ||
     crypto.createHash('sha256').update(`recaply-secret-${dataDir}`).digest('hex');
   const publicBaseUrl = (env.APP_BASE_URL || 'https://recaply.celestibia.com').replace(/\/+$/, '');
+  const ai = aiPipeline || createAiPipeline({ db: database, store, mail, env, publicBaseUrl });
   const inviteExpiryHours = Math.max(1, Number(env.INVITE_EXPIRY_HOURS || 48));
   const resetExpiryMinutes = Math.max(5, Number(env.RESET_EXPIRY_MINUTES || 60));
 
@@ -182,6 +184,7 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
       retentionDays: store.retentionDays || 7,
       extensionVersion: readExtensionVersion(extDir),
       smtpConfigured: mail.configured,
+      aiConfigured: ai.configured,
       timestamp: new Date().toISOString(),
     });
   });
@@ -368,8 +371,10 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
         retentionDays: store.retentionDays || 7,
         extensionVersion: readExtensionVersion(extDir),
         smtpConfigured: mail.configured,
+        aiConfigured: ai.configured,
       },
       smtp: mail.getPublicConfig(),
+      ai: ai.getPublicConfig(),
       emailLogs,
     });
   });
@@ -438,6 +443,21 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
       return res.status(400).json({ ok: false, error: result.reason || 'Test email failed' });
     }
     return res.json({ ok: true, message: `Test email sent to ${to}` });
+  });
+
+  app.get('/v1/admin/ai', requireAuth, requireAdmin, (_req, res) => {
+    res.json({ ai: ai.getPublicConfig() });
+  });
+
+  app.put('/v1/admin/ai', requireAuth, requireAdmin, (req, res) => {
+    const updated = ai.saveConfig(req.body || {});
+    res.json({ ok: true, ai: updated });
+  });
+
+  app.post('/v1/admin/ai/test', requireAuth, requireAdmin, async (_req, res) => {
+    const result = await ai.testConnection();
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
   });
 
   app.post('/v1/admin/invite', requireAuth, requireAdmin, async (req, res) => {
@@ -593,6 +613,17 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
         );
 
       const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+
+      // Trigger non-blocking background AssemblyAI transcription + AI Meeting Report + auto-email
+      if (ai.shouldAutoTranscribe()) {
+        const reqBase = getBaseUrl(req);
+        setImmediate(() => {
+          ai.processRecordingByKey(key, reqBase).catch((err) => {
+            console.warn(`[Recaply AI] Background report error for ${key}: ${err.message}`);
+          });
+        });
+      }
+
       res.json({ ok: true, recording: serializeRecording(row, []) });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -641,6 +672,82 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
       return res.status(403).json({ error: 'You do not have access to this recording' });
     }
     return res.json({ recording: serializeRecording(row, getSharesForKey(row.object_key)) });
+  });
+
+  app.get('/v1/recordings/detail', requireAuth, (req, res) => {
+    const key = String(req.query.key || '');
+    if (!key) return res.status(400).json({ error: 'key is required' });
+    const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    if (!row) return res.status(404).json({ error: 'Recording not found' });
+    if (!canAccessRecording(req.user, row)) return res.status(403).json({ error: 'Access denied' });
+    return res.json({ recording: serializeRecording(row, getSharesForKey(row.object_key)) });
+  });
+
+  app.post('/v1/recordings/ai/regenerate', requireAuth, async (req, res) => {
+    const { key, sendEmail = false } = req.body || {};
+    if (!key) return res.status(400).json({ error: 'key is required' });
+    const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    if (!row) return res.status(404).json({ error: 'Recording not found' });
+    if (!canModifyRecording(req.user, row)) {
+      return res.status(403).json({ error: 'Only the owner, editor, or admin can generate AI reports' });
+    }
+    if (!ai.configured) {
+      return res.status(400).json({ error: 'AssemblyAI API key is not configured. Add it in Team & Admin → AI Settings.' });
+    }
+    database.prepare(`UPDATE recordings SET ai_status = 'transcribing', ai_error = '' WHERE object_key = ?`).run(key);
+    const reqBase = getBaseUrl(req);
+    setImmediate(() => {
+      ai.processRecordingByKey(key, reqBase, { sendEmail: Boolean(sendEmail) }).catch(() => {});
+    });
+    const fresh = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    return res.json({ ok: true, recording: serializeRecording(fresh, getSharesForKey(key)) });
+  });
+
+  app.patch('/v1/recordings/speakers', requireAuth, (req, res) => {
+    const { key, speakerMap } = req.body || {};
+    if (!key || !speakerMap || typeof speakerMap !== 'object') {
+      return res.status(400).json({ error: 'key and speakerMap object are required' });
+    }
+    const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    if (!row) return res.status(404).json({ error: 'Recording not found' });
+    if (!canModifyRecording(req.user, row)) {
+      return res.status(403).json({ error: 'Only the owner, editor, or admin can rename speakers' });
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(speakerMap)) {
+      const val = String(v || '').trim().slice(0, 80);
+      if (val) clean[k] = val;
+    }
+    database
+      .prepare(`UPDATE recordings SET speaker_map_json = ? WHERE object_key = ?`)
+      .run(JSON.stringify(clean), key);
+    const fresh = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    return res.json({ ok: true, recording: serializeRecording(fresh, getSharesForKey(key)) });
+  });
+
+  app.post('/v1/recordings/email-report', requireAuth, async (req, res) => {
+    const { key, emails } = req.body || {};
+    if (!key) return res.status(400).json({ error: 'key is required' });
+    const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
+    if (!row) return res.status(404).json({ error: 'Recording not found' });
+    if (!canAccessRecording(req.user, row)) return res.status(403).json({ error: 'Access denied' });
+    const report = JSON.parse(row.ai_report_json || 'null');
+    const utterances = JSON.parse(row.transcript_json || '[]');
+    if (!report) {
+      return res.status(400).json({ error: 'Generate the AI Meeting Report first before emailing it.' });
+    }
+    const recipients = Array.isArray(emails) && emails.length > 0 ? emails : [req.user.email];
+    const results = await ai.sendReportEmailsForRow(row, report, utterances, recipients, getBaseUrl(req));
+    const sentCount = results.filter((r) => r.sent).length;
+    return res.json({
+      ok: sentCount > 0,
+      sentCount,
+      results,
+      message:
+        sentCount > 0
+          ? `Meeting report emailed to ${sentCount} recipient${sentCount === 1 ? '' : 's'}.`
+          : results[0]?.reason || 'Email could not be sent (check SMTP settings).',
+    });
   });
 
   app.patch('/v1/recordings/meta', requireAuth, (req, res) => {
@@ -851,6 +958,7 @@ export function createApp({ storage, db, mailer, extensionDir, env = process.env
 
   app.locals.runMaintenance = runMaintenance;
   app.locals.db = database;
+  app.locals.ai = ai;
 
   // ==================== SERVE HOSTED OPTION 1 WEB APP ====================
   if (fs.existsSync(PUBLIC_DIR)) {

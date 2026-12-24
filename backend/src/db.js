@@ -96,6 +96,15 @@ export function createDb(dbPath) {
   if (!userCols.has('last_extension_seen_at')) db.exec(`ALTER TABLE users ADD COLUMN last_extension_seen_at TEXT;`);
   if (!userCols.has('extension_version')) db.exec(`ALTER TABLE users ADD COLUMN extension_version TEXT;`);
 
+  const recCols = new Set(db.prepare(`PRAGMA table_info(recordings)`).all().map((c) => c.name));
+  if (!recCols.has('ai_status')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_status TEXT NOT NULL DEFAULT 'idle';`);
+  if (!recCols.has('ai_error')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_error TEXT NOT NULL DEFAULT '';`);
+  if (!recCols.has('ai_transcript_id')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_transcript_id TEXT NOT NULL DEFAULT '';`);
+  if (!recCols.has('transcript_json')) db.exec(`ALTER TABLE recordings ADD COLUMN transcript_json TEXT NOT NULL DEFAULT '[]';`);
+  if (!recCols.has('ai_report_json')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_report_json TEXT NOT NULL DEFAULT 'null';`);
+  if (!recCols.has('speaker_map_json')) db.exec(`ALTER TABLE recordings ADD COLUMN speaker_map_json TEXT NOT NULL DEFAULT '{}';`);
+  if (!recCols.has('ai_completed_at')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_completed_at TEXT;`);
+
   return db;
 }
 
@@ -120,6 +129,12 @@ export function serializeRecording(row, shares = []) {
     comments: safeParse(row.comments_json, []),
     actionItems: safeParse(row.action_items_json, []),
     transcript: row.transcript || '',
+    transcriptUtterances: safeParse(row.transcript_json, []),
+    aiStatus: row.ai_status || 'idle',
+    aiError: row.ai_error || '',
+    aiReport: safeParse(row.ai_report_json, null),
+    speakerMap: safeParse(row.speaker_map_json, {}),
+    aiCompletedAt: row.ai_completed_at || null,
     shareToken: row.share_token,
     retentionDays: row.retention_days,
     completedAt: row.created_at,

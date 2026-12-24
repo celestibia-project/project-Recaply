@@ -11,9 +11,10 @@ const state = {
   currentView: 'home',
   filter: 'all',
   openedRecKey: null,
-  activeDetailTab: 'notes',
+  activeDetailTab: 'report',
   shareModalKey: null,
   resetModalUser: null,
+  aiPollTimer: null,
 };
 
 function esc(s = '') {
@@ -127,9 +128,19 @@ function showAppShell() {
   updateTopbarGreeting();
 }
 
+function stopAiPolling() {
+  if (state.aiPollTimer) {
+    clearInterval(state.aiPollTimer);
+    state.aiPollTimer = null;
+  }
+}
+
 function setView(view) {
   state.currentView = view;
-  if (view !== 'player') state.openedRecKey = null;
+  if (view !== 'player') {
+    state.openedRecKey = null;
+    stopAiPolling();
+  }
 
   document.querySelectorAll('.nav-item').forEach((b) => {
     const active = b.dataset.view === view || (view === 'player' && b.dataset.view === 'recordings');
@@ -161,6 +172,12 @@ function renderRecordingRow(r) {
   const [cls, label] = platformTag(r.platform);
   const dateStr = fmtRelDate(r.completedAt);
   const sharedCount = (r.sharedWith || []).length;
+  const aiBadge =
+    r.aiStatus === 'completed'
+      ? '<span class="ai-pill-tag">AI Report</span>'
+      : r.aiStatus === 'transcribing' || r.aiStatus === 'summarizing'
+        ? '<span class="ai-pill-tag running">Transcribing…</span>'
+        : '';
   return `
     <button class="rec-row" data-open-key="${esc(r.key)}">
       <div class="rec-row-left">
@@ -179,6 +196,7 @@ function renderRecordingRow(r) {
         </div>
       </div>
       <div class="rec-row-right">
+        ${aiBadge}
         ${sharedCount > 0 ? `<span class="shared-pill">Shared (${sharedCount})</span>` : ''}
         <span class="platform-tag ${cls}">${label}</span>
       </div>
@@ -189,7 +207,7 @@ function bindRowClicks(container) {
   container.querySelectorAll('[data-open-key]').forEach((row) => {
     row.addEventListener('click', () => {
       state.openedRecKey = row.dataset.openKey;
-      state.activeDetailTab = 'notes';
+      state.activeDetailTab = 'report';
       setView('player');
       renderPlayer();
     });
@@ -345,6 +363,7 @@ async function renderPlayer(directRec = null) {
     </div>
 
     <div class="detail-tabs">
+      <button class="detail-tab ${state.activeDetailTab === 'report' ? 'active' : ''}" data-dtab="report">AI Report</button>
       <button class="detail-tab ${state.activeDetailTab === 'notes' ? 'active' : ''}" data-dtab="notes">Notes</button>
       <button class="detail-tab ${state.activeDetailTab === 'comments' ? 'active' : ''}" data-dtab="comments">Comments</button>
       <button class="detail-tab ${state.activeDetailTab === 'actions' ? 'active' : ''}" data-dtab="actions">Action Items</button>
@@ -464,8 +483,317 @@ async function renderPlayer(directRec = null) {
   renderDetailTab(rec, video);
 }
 
+function formatReportDateLong(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function formatDurationWords(secs = 0) {
+  const s = Math.max(0, Math.round(Number(secs) || 0));
+  if (s < 60) return `${s} sec`;
+  const m = Math.round(s / 60);
+  return `${m} minute${m === 1 ? '' : 's'}`;
+}
+
+function syncRecInState(updated) {
+  if (!updated?.key) return;
+  for (const list of [state.recordings, state.sharedWithMe, state.allTeamRecordings]) {
+    const idx = list.findIndex((x) => x.key === updated.key);
+    if (idx >= 0) list[idx] = updated;
+  }
+}
+
+function startAiPolling(rec, video) {
+  stopAiPolling();
+  state.aiPollTimer = setInterval(async () => {
+    if (state.currentView !== 'player' || state.openedRecKey !== rec.key) {
+      stopAiPolling();
+      return;
+    }
+    try {
+      const { recording: fresh } = await api(`/v1/recordings/detail?key=${encodeURIComponent(rec.key)}`);
+      if (!fresh) return;
+      Object.assign(rec, fresh);
+      syncRecInState(fresh);
+      if (state.activeDetailTab === 'report') {
+        renderReportTab(rec, video);
+      }
+      if (fresh.aiStatus === 'completed' || fresh.aiStatus === 'failed' || fresh.aiStatus === 'idle') {
+        stopAiPolling();
+        if (fresh.aiStatus === 'completed') toast('AI Meeting Report is ready!');
+      }
+    } catch {
+      stopAiPolling();
+    }
+  }, 4000);
+}
+
+function renderReportTab(rec, video) {
+  const box = document.getElementById('detail-tab-box');
+  const status = rec.aiStatus || 'idle';
+  const report = rec.aiReport || null;
+  const utterances = rec.transcriptUtterances || [];
+  const speakerMap = rec.speakerMap || {};
+
+  const resolveSpeaker = (label) => speakerMap[label]?.trim() || label || 'Speaker';
+
+  if (status === 'transcribing' || status === 'summarizing') {
+    const label = status === 'transcribing' ? 'Transcribing audio with AssemblyAI…' : 'Generating structured Meeting Report…';
+    box.innerHTML = `
+      <div class="report-card">
+        <div class="report-top-row">
+          <div class="report-kicker">Recaply — Meeting Report</div>
+          <span class="report-badge running">${esc(status === 'transcribing' ? 'Transcribing…' : 'Generating Notes…')}</span>
+        </div>
+        <h2 class="report-title">${esc(rec.title)}</h2>
+        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
+        <div style="padding:32px 12px;text-align:center;color:#475569;">
+          <div style="font-weight:600;margin-bottom:6px;">${esc(label)}</div>
+          <div style="font-size:13px;color:#64748B;">This page updates automatically as soon as your transcript &amp; AI notes are ready.</div>
+        </div>
+      </div>`;
+    startAiPolling(rec, video);
+    return;
+  }
+
+  stopAiPolling();
+
+  if (!report) {
+    box.innerHTML = `
+      <div class="report-card">
+        <div class="report-top-row">
+          <div class="report-kicker">Recaply — Meeting Report</div>
+          <span class="report-badge ${status === 'failed' ? 'failed' : ''}" style="${status === 'failed' ? '' : 'background:#F1F5F9;color:#475569;'}">${status === 'failed' ? 'Failed' : 'Ready to Generate'}</span>
+        </div>
+        <h2 class="report-title">${esc(rec.title)}</h2>
+        <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))}</div>
+        ${rec.aiError ? `<div class="inline-alert" style="margin-top:16px;">${esc(rec.aiError)}</div>` : ''}
+        <div style="padding:26px 8px 8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;">
+          <div style="font-size:13.5px;color:#475569;max-width:480px;">
+            Generate a full speaker-labeled transcript, executive summary, key decisions, and action items table with AssemblyAI.
+          </div>
+          <button id="btn-gen-ai" class="btn btn-primary">Generate AI Meeting Report</button>
+        </div>
+      </div>`;
+    document.getElementById('btn-gen-ai')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/v1/recordings/ai/regenerate', {
+          method: 'POST',
+          body: { key: rec.key, sendEmail: true },
+        });
+        Object.assign(rec, res.recording);
+        syncRecInState(res.recording);
+        renderReportTab(rec, video);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    return;
+  }
+
+  const participants = report.participants || [];
+  const decisions = report.keyDecisions || [];
+  const actionItems = report.actionItems || [];
+  const participantsCount = participants.length || new Set(utterances.map((u) => u.speaker)).size || 1;
+
+  const renderTranscriptRows = (query = '') => {
+    const q = query.trim().toLowerCase();
+    const filtered = utterances.filter((u) => {
+      if (!q) return true;
+      return (
+        (u.text || '').toLowerCase().includes(q) ||
+        resolveSpeaker(u.speaker).toLowerCase().includes(q)
+      );
+    });
+    if (!filtered.length) {
+      return '<div style="padding:14px 4px;font-size:13px;color:#64748B;">No matching transcript lines found.</div>';
+    }
+    return filtered
+      .map(
+        (u) => `
+          <button type="button" class="transcript-row" data-seek-ms="${Number(u.startMs) || 0}">
+            <div class="transcript-row-head">
+              <span class="transcript-speaker mono">${esc(u.start)} — ${esc(resolveSpeaker(u.speaker))}</span>
+              <span class="transcript-end mono">${esc(u.end)}</span>
+            </div>
+            <div class="transcript-text">${esc(u.text)}</div>
+          </button>`
+      )
+      .join('');
+  };
+
+  box.innerHTML = `
+    <div id="recaply-report-printable" class="report-card">
+      <div class="report-top-row">
+        <div class="report-kicker">Recaply — Meeting Report</div>
+        <span class="report-badge completed">Completed</span>
+      </div>
+      <h2 class="report-title">${esc(rec.title)}</h2>
+      <div class="report-meta">${esc(formatReportDateLong(rec.completedAt))} · ${esc(formatDurationWords(rec.durationSeconds))} · ${participantsCount} participant${participantsCount === 1 ? '' : 's'}</div>
+
+      <div class="report-section">
+        <div class="report-h" style="margin-bottom:8px;">Meeting summary</div>
+        <p class="report-summary">${esc(report.summary || 'Meeting completed.')}</p>
+      </div>
+
+      <div class="report-section">
+        <div class="report-h" style="margin-bottom:6px;">Participants</div>
+        ${
+          participants.length
+            ? `<ul class="report-list">
+                ${participants
+                  .map((p) => {
+                    const key = p.speaker || p.name || 'Speaker A';
+                    const shown = speakerMap[key]?.trim() || p.name || key;
+                    const rolePart = p.role && p.role !== 'Participant' ? ` — ${esc(p.role)}` : '';
+                    return `<li><span>${esc(shown)}${rolePart}</span><button type="button" class="speaker-rename-btn" data-rename-speaker="${esc(key)}" data-current-name="${esc(shown)}">Rename</button></li>`;
+                  })
+                  .join('')}
+               </ul>`
+            : '<div style="font-size:13.5px;color:#64748B;">Participants detected from call audio.</div>'
+        }
+      </div>
+
+      <div class="report-section">
+        <div class="report-h" style="margin-bottom:6px;">Key decisions</div>
+        ${
+          decisions.length
+            ? `<ol class="report-list">${decisions.map((d) => `<li>${esc(d)}</li>`).join('')}</ol>`
+            : '<div style="font-size:13.5px;color:#64748B;">No formal decisions were recorded in this call.</div>'
+        }
+      </div>
+
+      <div class="report-section">
+        <div class="report-h" style="margin-bottom:6px;">Action items</div>
+        ${
+          actionItems.length
+            ? `<table class="report-table">
+                <thead>
+                  <tr><th>Task</th><th>Owner</th><th>Deadline</th></tr>
+                </thead>
+                <tbody>
+                  ${actionItems
+                    .map(
+                      (a) => `<tr>
+                        <td>${esc(a.task)}</td>
+                        <td>${esc(resolveSpeaker(a.owner || 'Unassigned'))}</td>
+                        <td style="white-space:nowrap;">${esc(a.deadline || 'TBD')}</td>
+                      </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table>`
+            : '<div style="font-size:13.5px;color:#64748B;">No explicit action items assigned.</div>'
+        }
+      </div>
+
+      <div class="report-section">
+        <div class="report-section-head">
+          <div class="report-h">Full transcript</div>
+          <div id="transcript-search-wrap" class="search-wrap">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="transcript-search" type="search" class="search-input" style="width:210px;padding:6px 10px 6px 30px;font-size:12.5px;" placeholder="Search transcript..." />
+          </div>
+        </div>
+        <div id="transcript-list" class="transcript-list">${renderTranscriptRows('')}</div>
+      </div>
+
+      <div class="report-footer-bar">
+        <div class="report-pills">
+          <button type="button" id="btn-export-pdf" class="report-pill-btn">PDF export</button>
+          <span class="report-pill-tag">Full transcript</span>
+          <span class="report-pill-tag">Video playback</span>
+          <span class="report-pill-tag">Searchable</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btn-email-report" class="btn btn-soft" style="padding:6px 12px;font-size:12.5px;">Email Report</button>
+          <button type="button" id="btn-regen-report" class="btn btn-soft" style="padding:6px 12px;font-size:12.5px;">Regenerate</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  function bindTranscriptSeek() {
+    box.querySelectorAll('[data-seek-ms]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        video.currentTime = (Number(btn.dataset.seekMs) || 0) / 1000;
+        video.play().catch(() => {});
+        document.getElementById('custom-player')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    });
+  }
+  bindTranscriptSeek();
+
+  document.getElementById('transcript-search')?.addEventListener('input', (e) => {
+    document.getElementById('transcript-list').innerHTML = renderTranscriptRows(e.target.value);
+    bindTranscriptSeek();
+  });
+
+  box.querySelectorAll('[data-rename-speaker]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const spKey = btn.dataset.renameSpeaker;
+      const currentName = btn.dataset.currentName || spKey;
+      const nextName = prompt(`Rename "${spKey}" across this entire report & transcript:`, currentName);
+      if (!nextName || !nextName.trim()) return;
+      const nextMap = { ...(rec.speakerMap || {}), [spKey]: nextName.trim() };
+      try {
+        const res = await api('/v1/recordings/speakers', {
+          method: 'PATCH',
+          body: { key: rec.key, speakerMap: nextMap },
+        });
+        Object.assign(rec, res.recording);
+        syncRecInState(res.recording);
+        toast('Speaker renamed');
+        renderReportTab(rec, video);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  });
+
+  document.getElementById('btn-export-pdf')?.addEventListener('click', () => {
+    window.print();
+  });
+
+  document.getElementById('btn-email-report')?.addEventListener('click', async () => {
+    const defaultTo = [rec.ownerEmail, ...(rec.sharedWith || []).map((s) => s.email)].filter(Boolean).join(', ');
+    const raw = prompt('Send Recaply Meeting Report to (comma-separated emails):', defaultTo);
+    if (!raw || !raw.trim()) return;
+    const emails = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    try {
+      const res = await api('/v1/recordings/email-report', {
+        method: 'POST',
+        body: { key: rec.key, emails },
+      });
+      toast(res.message || 'Meeting report emailed');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  document.getElementById('btn-regen-report')?.addEventListener('click', async () => {
+    if (!confirm('Re-run AssemblyAI transcription & Meeting Report generation for this recording?')) return;
+    try {
+      const res = await api('/v1/recordings/ai/regenerate', {
+        method: 'POST',
+        body: { key: rec.key, sendEmail: false },
+      });
+      Object.assign(rec, res.recording);
+      syncRecInState(res.recording);
+      renderReportTab(rec, video);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
 function renderDetailTab(rec, video) {
   const box = document.getElementById('detail-tab-box');
+  if (state.activeDetailTab === 'report') {
+    renderReportTab(rec, video);
+    return;
+  }
+  stopAiPolling();
   if (state.activeDetailTab === 'notes') {
     const markers = rec.markers || [];
     box.innerHTML = `
@@ -593,6 +921,19 @@ async function loadAdmin() {
     const chip = document.getElementById('smtp-status-chip');
     chip.textContent = smtp.configured ? 'SMTP Configured' : 'Not configured';
     chip.className = `status-chip ${smtp.configured ? 'st-active' : 'st-pending_smtp'}`;
+
+    // Populate AI / AssemblyAI form
+    const aiCfg = data.ai || {};
+    document.getElementById('ai-api-key').value = '';
+    document.getElementById('ai-api-key').placeholder = aiCfg.hasApiKey
+      ? `Saved (${aiCfg.maskedKey}) — leave blank to keep`
+      : 'Enter your AssemblyAI API key';
+    document.getElementById('ai-model').value = aiCfg.model || 'claude-haiku-4-5-20251001';
+    document.getElementById('ai-auto-transcribe').checked = aiCfg.autoTranscribe !== false;
+    document.getElementById('ai-auto-email').checked = aiCfg.autoEmailReport !== false;
+    const aiChip = document.getElementById('ai-status-chip');
+    aiChip.textContent = aiCfg.configured ? 'AssemblyAI Active' : 'Not configured';
+    aiChip.className = `status-chip ${aiCfg.configured ? 'st-active' : 'st-pending_smtp'}`;
 
     document.getElementById('admin-users-table').innerHTML = `
       <table>
@@ -986,6 +1327,34 @@ document.getElementById('btn-test-smtp').addEventListener('click', async () => {
     const res = await api('/v1/admin/smtp/test', { method: 'POST', body: { to: state.user.email } });
     toast(res.message);
     loadAdmin();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.getElementById('form-ai').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/v1/admin/ai', {
+      method: 'PUT',
+      body: {
+        apiKey: document.getElementById('ai-api-key').value.trim(),
+        model: document.getElementById('ai-model').value,
+        autoTranscribe: document.getElementById('ai-auto-transcribe').checked,
+        autoEmailReport: document.getElementById('ai-auto-email').checked,
+      },
+    });
+    toast('AI & Transcription settings saved');
+    loadAdmin();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.getElementById('btn-test-ai').addEventListener('click', async () => {
+  try {
+    const res = await api('/v1/admin/ai/test', { method: 'POST', body: {} });
+    toast(res.message || 'AssemblyAI connected!');
   } catch (err) {
     toast(err.message);
   }

@@ -368,6 +368,49 @@
               </form>
             </div>
 
+            <!-- AI Meeting Notes & Transcription (AssemblyAI) -->
+            <div class="surface-card" style="margin-bottom:22px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+                <div>
+                  <h2 class="section-title">AI Meeting Notes &amp; Transcription (AssemblyAI)</h2>
+                  <p class="page-sub">Automatically transcribes meetings with speaker labels, builds the Recaply Meeting Report, and emails attendees.</p>
+                </div>
+                <span id="ai-status-chip" class="status-chip st-pending_smtp">Not configured</span>
+              </div>
+
+              <form id="form-ai" class="smtp-grid">
+                <div class="field">
+                  <label for="ai-api-key">AssemblyAI API Key</label>
+                  <input id="ai-api-key" type="password" class="input" placeholder="Leave blank to keep existing key" />
+                </div>
+                <div class="field">
+                  <label for="ai-model">AI Summary Model (AssemblyAI LLM Gateway)</label>
+                  <select id="ai-model" class="input">
+                    <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5 (Fast &amp; Accurate — Recommended)</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Fast)</option>
+                    <option value="claude-sonnet-4-6">Claude Sonnet 4.6 (Highest Detail)</option>
+                    <option value="qwen3.5-4b-32k-fast">Qwen 3.5 4B Fast (Ultra Low Cost)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;">
+                    <input id="ai-auto-transcribe" type="checkbox" checked style="width:16px;height:16px;accent-color:#1D63ED;" />
+                    <span>Auto-transcribe &amp; generate Meeting Report after every call</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;">
+                    <input id="ai-auto-email" type="checkbox" checked style="width:16px;height:16px;accent-color:#1D63ED;" />
+                    <span>Automatically email Meeting Report when completed</span>
+                  </label>
+                </div>
+                <div class="smtp-actions">
+                  <button type="submit" class="btn btn-primary">Save AI Settings</button>
+                  <button type="button" id="btn-test-ai" class="btn btn-soft">Test AssemblyAI Connection</button>
+                </div>
+              </form>
+            </div>
+
             <!-- Email Notification Logs -->
             <div class="surface-card">
               <h2 class="section-title" style="margin-bottom:14px;">Recent Email Notifications</h2>
