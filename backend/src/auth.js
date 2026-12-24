@@ -23,6 +23,44 @@ export function generateSecureToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+function deriveAesKey(secret) {
+  return crypto.createHash('sha256').update(`recaply-aes-v1:${secret}`).digest();
+}
+
+export function encryptSecret(plaintext, secret) {
+  const raw = String(plaintext || '');
+  if (!raw || !secret) return raw;
+  if (raw.startsWith('enc:v1:')) return raw;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveAesKey(secret), iv);
+  const enc = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${enc.toString('base64url')}`;
+}
+
+export function decryptSecret(stored, secret) {
+  const raw = String(stored || '');
+  if (!raw) return '';
+  if (!raw.startsWith('enc:v1:')) return raw; // backward-compatible with pre-existing plaintext rows
+  if (!secret) return '';
+  try {
+    const [, , ivB64, tagB64, dataB64] = raw.split(':');
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      deriveAesKey(secret),
+      Buffer.from(ivB64, 'base64url')
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64url')),
+      decipher.final(),
+    ]);
+    return dec.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
 function b64url(input) {
   return Buffer.from(input)
     .toString('base64')
@@ -55,6 +93,14 @@ export function verifyJwt(token, secret) {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
+
+  try {
+    const parsedHeader = JSON.parse(fromB64url(header));
+    if (parsedHeader?.alg !== 'HS256') return null;
+  } catch {
+    return null;
+  }
+
   const expected = crypto
     .createHmac('sha256', secret)
     .update(`${header}.${body}`)

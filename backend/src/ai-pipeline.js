@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { encryptSecret, decryptSecret } from './auth.js';
 
 const ASSEMBLY_API_BASE = 'https://api.assemblyai.com/v2';
 const ASSEMBLY_LLM_URL = 'https://llm-gateway.assemblyai.com/v1/chat/completions';
@@ -189,6 +190,7 @@ export function createAiPipeline({
   mail,
   env = process.env,
   publicBaseUrl = 'https://recaply.celestibia.com',
+  encryptionSecret = '',
   fetchImpl = globalThis.fetch,
   pollIntervalMs = 4000,
 }) {
@@ -206,7 +208,8 @@ export function createAiPipeline({
 
   function getConfig() {
     const stored = getStoredConfig() || {};
-    const apiKey = String(stored.apiKey ?? env.ASSEMBLYAI_API_KEY ?? '').trim();
+    const rawKey = String(stored.apiKey ?? env.ASSEMBLYAI_API_KEY ?? '').trim();
+    const apiKey = encryptionSecret ? decryptSecret(rawKey, encryptionSecret) : rawKey;
     const model = String(stored.model || env.ASSEMBLYAI_MODEL || DEFAULT_LLM_MODEL).trim();
     const autoTranscribe =
       typeof stored.autoTranscribe === 'boolean' ? stored.autoTranscribe : true;
@@ -241,11 +244,12 @@ export function createAiPipeline({
       input.vocabulary !== undefined
         ? parseVocabularyList(input.vocabulary)
         : prev.vocabulary;
+    const plainApiKey =
+      input.apiKey && !String(input.apiKey).includes('••••')
+        ? String(input.apiKey).trim()
+        : prev.apiKey;
     const next = {
-      apiKey:
-        input.apiKey && !String(input.apiKey).includes('••••')
-          ? String(input.apiKey).trim()
-          : prev.apiKey,
+      apiKey: encryptionSecret ? encryptSecret(plainApiKey, encryptionSecret) : plainApiKey,
       model: String(input.model || prev.model || DEFAULT_LLM_MODEL).trim(),
       autoTranscribe:
         typeof input.autoTranscribe === 'boolean' ? input.autoTranscribe : prev.autoTranscribe,

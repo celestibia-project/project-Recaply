@@ -54,7 +54,7 @@ test('Full multi-user auth, invite -> set password, upload, isolation, share, ex
     assert.equal(health.retentionDays, 7);
 
     const extLatest = await fetch(`${base}/v1/extension/latest`).then((r) => r.json());
-    assert.equal(extLatest.version, '2.2.2');
+    assert.equal(extLatest.version, '2.2.3');
 
     const zipRes = await fetch(`${base}/v1/extension/download/recaply-extension.zip`);
     assert.equal(zipRes.status, 200);
@@ -388,6 +388,143 @@ test('AssemblyAI transcription, LLM Gateway Meeting Report, speaker rename, and 
     }).then((r) => r.json());
     assert.equal(renamed.ok, true);
     assert.equal(renamed.recording.speakerMap['Speaker A'], 'Shitalkumar');
+  } finally {
+    server.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Security hardening: IDOR multipart block, JWT revocation on password reset, encrypted secrets, CORS, headers & rate limits', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recaply-sec-test-'));
+  const storage = new LocalStorageAdapter({
+    baseDir: path.join(tmpDir, 's3'),
+    bucket: 'recaply-test-bucket',
+    retentionDays: 7,
+  });
+
+  // Production must reject weak/missing JWT_SECRET
+  assert.throws(
+    () =>
+      createApp({
+        storage,
+        env: { NODE_ENV: 'production', DATA_DIR: path.join(tmpDir, 'bad'), JWT_SECRET: 'short' },
+      }),
+    /JWT_SECRET/
+  );
+
+  const app = createApp({
+    storage,
+    env: {
+      STORAGE_MODE: 'local',
+      DATA_DIR: path.join(tmpDir, 'db'),
+      APP_BASE_URL: 'https://recaply.celestibia.com',
+      ADMIN_EMAIL: 'admin@celestibia.com',
+      ADMIN_PASSWORD: 'AdminPassword123!',
+      JWT_SECRET: 'super-strong-production-secret-key-64-chars-long-0123456789',
+    },
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Security headers + strict CORS reject untrusted origins
+    const corsEvil = await fetch(`${base}/health`, {
+      headers: { Origin: 'https://evil-phishing.example.com' },
+    });
+    assert.equal(corsEvil.headers.get('access-control-allow-origin'), null);
+    assert.equal(corsEvil.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(corsEvil.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(corsEvil.headers.get('x-frame-options'), 'DENY');
+    assert.ok(corsEvil.headers.get('content-security-policy')?.includes("default-src 'self'"));
+
+    const corsGood = await fetch(`${base}/health`, {
+      headers: { Origin: 'https://recaply.celestibia.com' },
+    });
+    assert.equal(corsGood.headers.get('access-control-allow-origin'), 'https://recaply.celestibia.com');
+
+    // 2. Create Admin & Member
+    const adminLogin = await fetch(`${base}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@celestibia.com', password: 'AdminPassword123!' }),
+    }).then((r) => r.json());
+
+    const inv = await fetch(`${base}/v1/admin/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ name: 'Bob', email: 'bob@celestibia.com', role: 'member' }),
+    }).then((r) => r.json());
+    const invToken = new URL(inv.inviteUrl).searchParams.get('token');
+    const bobJoin = await fetch(`${base}/v1/auth/complete-invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: invToken, name: 'Bob', password: 'BobPassword123!' }),
+    }).then((r) => r.json());
+    const bobOldToken = bobJoin.token;
+
+    // 3. IDOR protection: Bob cannot touch Admin's multipart upload session or S3 key
+    const adminInit = await fetch(`${base}/v1/s3/multipart/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ platform: 'meet', title: 'Private Executive Call' }),
+    }).then((r) => r.json());
+
+    const idorPart = await fetch(`${base}/v1/s3/multipart/part-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bobOldToken}` },
+      body: JSON.stringify({ key: adminInit.key, uploadId: adminInit.uploadId, partNumber: 1 }),
+    });
+    assert.equal(idorPart.status, 403, 'Cross-user part-url must be blocked with 403');
+
+    const idorAbort = await fetch(`${base}/v1/s3/multipart/abort`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bobOldToken}` },
+      body: JSON.stringify({ key: adminInit.key, uploadId: adminInit.uploadId }),
+    });
+    assert.equal(idorAbort.status, 403, 'Cross-user abort must be blocked with 403');
+
+    // 4. Encrypted secrets at rest in SQLite app_settings
+    await fetch(`${base}/v1/admin/ai`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ apiKey: 'raw-secret-assembly-key-999' }),
+    });
+    const rawAiRow = app.locals.db.prepare(`SELECT value FROM app_settings WHERE key = 'ai'`).get();
+    assert.ok(!rawAiRow.value.includes('raw-secret-assembly-key-999'), 'API key must be encrypted at rest');
+    assert.ok(rawAiRow.value.includes('enc:v1:'), 'AES-256-GCM envelope expected');
+
+    // 5. JWT revocation: resetting Bob's password immediately invalidates bobOldToken
+    const overview = await fetch(`${base}/v1/admin/overview`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    const bobRow = overview.users.find((u) => u.email === 'bob@celestibia.com');
+
+    await fetch(`${base}/v1/admin/users/${bobRow.id}/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ tempPassword: 'BobNewPassword456!' }),
+    });
+
+    const staleReq = await fetch(`${base}/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${bobOldToken}` },
+    });
+    assert.equal(staleReq.status, 401, 'Old JWT must be rejected immediately after password reset');
+
+    // 6. Rate limiting on forgot-password blocks excessive bursts with 429
+    let got429 = false;
+    for (let i = 0; i < 7; i++) {
+      const r = await fetch(`${base}/v1/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'nobody@celestibia.com' }),
+      });
+      if (r.status === 429) got429 = true;
+    }
+    assert.equal(got429, true, 'Forgot-password rate limiter should trigger HTTP 429');
   } finally {
     server.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

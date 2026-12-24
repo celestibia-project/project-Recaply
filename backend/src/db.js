@@ -85,6 +85,13 @@ export function createDb(dbPath) {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS upload_sessions (
+      upload_id TEXT PRIMARY KEY,
+      object_key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_recordings_owner ON recordings(owner_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recordings_expires ON recordings(expires_at);
     CREATE INDEX IF NOT EXISTS idx_shares_email ON recording_shares(email);
@@ -95,6 +102,7 @@ export function createDb(dbPath) {
   if (!userCols.has('invite_accepted_at')) db.exec(`ALTER TABLE users ADD COLUMN invite_accepted_at TEXT;`);
   if (!userCols.has('last_extension_seen_at')) db.exec(`ALTER TABLE users ADD COLUMN last_extension_seen_at TEXT;`);
   if (!userCols.has('extension_version')) db.exec(`ALTER TABLE users ADD COLUMN extension_version TEXT;`);
+  if (!userCols.has('token_version')) db.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;`);
 
   const recCols = new Set(db.prepare(`PRAGMA table_info(recordings)`).all().map((c) => c.name));
   if (!recCols.has('ai_status')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_status TEXT NOT NULL DEFAULT 'idle';`);

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import archiver from 'archiver';
-import { buildObjectKey, createStorageFromEnv } from './storage.js';
+import { buildObjectKey, createStorageFromEnv, sanitizeSlug } from './storage.js';
 import { createDb, serializeRecording } from './db.js';
 import {
   hashPassword,
@@ -33,18 +33,45 @@ function readExtensionVersion(extensionDir) {
   }
 }
 
+function createRateLimiter({ windowMs, max, keyFn }) {
+  const buckets = new Map();
+  return (req, res, next) => {
+    const key = keyFn ? keyFn(req) : req.ip || 'unknown';
+    const now = Date.now();
+    let arr = buckets.get(key);
+    if (!arr) {
+      arr = [];
+      buckets.set(key, arr);
+    }
+    while (arr.length > 0 && arr[0] <= now - windowMs) arr.shift();
+    if (arr.length >= max) {
+      return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+    }
+    arr.push(now);
+    if (buckets.size > 5000) {
+      for (const [k, v] of buckets) {
+        if (v.length === 0 || v[v.length - 1] <= now - windowMs) buckets.delete(k);
+      }
+    }
+    return next();
+  };
+}
+
 export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env = process.env } = {}) {
   const store = storage || createStorageFromEnv(env);
   const dataDir = env.DATA_DIR || path.resolve(process.cwd(), 'data');
   const database = db || createDb(path.join(dataDir, 'recaply.sqlite'));
-  const mail = mailer || createMailer({ db: database, env });
   const extDir = extensionDir || env.EXTENSION_DIR || DEFAULT_EXTENSION_DIR;
 
-  const jwtSecret =
-    env.JWT_SECRET ||
-    crypto.createHash('sha256').update(`recaply-secret-${dataDir}`).digest('hex');
+  const isProd = String(env.NODE_ENV || '').toLowerCase() === 'production';
+  const rawSecret = String(env.JWT_SECRET || '').trim();
+  if (isProd && rawSecret.length < 24) {
+    throw new Error('JWT_SECRET must be set (at least 24 characters) in production');
+  }
+  const jwtSecret = rawSecret || crypto.randomBytes(32).toString('hex');
   const publicBaseUrl = (env.APP_BASE_URL || 'https://recaply.celestibia.com').replace(/\/+$/, '');
-  const ai = aiPipeline || createAiPipeline({ db: database, store, mail, env, publicBaseUrl });
+  const mail = mailer || createMailer({ db: database, env, encryptionSecret: jwtSecret });
+  const ai = aiPipeline || createAiPipeline({ db: database, store, mail, env, publicBaseUrl, encryptionSecret: jwtSecret });
   const inviteExpiryHours = Math.max(1, Number(env.INVITE_EXPIRY_HOURS || 48));
   const resetExpiryMinutes = Math.max(5, Number(env.RESET_EXPIRY_MINUTES || 60));
 
@@ -71,14 +98,52 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
   }
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  // Security headers (prevents Referer token leakage, clickjacking, MIME sniffing, XSS)
+  app.use((_req, res, next) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' https://*.amazonaws.com blob:; connect-src 'self' https://*.amazonaws.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    );
+    next();
+  });
+
+  // Strict CORS allowlist (only Recaply web origin + Chrome extension origins; localhost only outside prod)
+  const allowedOrigins = new Set([publicBaseUrl]);
   app.use(
     cors({
-      origin: true,
+      origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.has(origin)) return callback(null, true);
+        if (/^chrome-extension:\/\/[a-z]{32}$/.test(origin)) return callback(null, true);
+        if (!isProd && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       exposedHeaders: ['ETag'],
     })
   );
+
+  const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 15 });
+  const forgotLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 5 });
+  const tokenLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
+  const aiRegenLimiter = createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: 15,
+    keyFn: (req) => `ai:${req.user?.id || req.ip}`,
+  });
+  const emailReportLimiter = createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: 20,
+    keyFn: (req) => `mail:${req.user?.id || req.ip}`,
+  });
 
   // Raw binary route for local-mode multipart PUT uploads
   app.put(
@@ -118,10 +183,20 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     const payload = verifyJwt(token, jwtSecret);
     if (!payload?.sub) return null;
     const user = database
-      .prepare(`SELECT id, email, name, role, status, created_at, last_login_at FROM users WHERE id = ?`)
+      .prepare(`SELECT id, email, name, role, status, token_version, created_at, last_login_at FROM users WHERE id = ?`)
       .get(payload.sub);
     if (!user || user.status !== 'active') return null;
+    if (Number(payload.tv || 1) !== Number(user.token_version || 1)) return null;
     return user;
+  }
+
+  function assertUploadOwnership(userId, key, uploadId) {
+    const expectedPrefix = `meetings/${sanitizeSlug(userId).slice(0, 24)}/`;
+    if (!String(key || '').startsWith(expectedPrefix)) return false;
+    const session = database
+      .prepare(`SELECT user_id, object_key FROM upload_sessions WHERE upload_id = ?`)
+      .get(String(uploadId || ''));
+    return Boolean(session && session.user_id === userId && session.object_key === key);
   }
 
   function requireAuth(req, res, next) {
@@ -224,7 +299,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
   });
 
   // ==================== AUTH ROUTES (EMAIL + PASSWORD, INVITE & RESET) ====================
-  app.post('/v1/auth/login', (req, res) => {
+  app.post('/v1/auth/login', loginLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     if (!email || !password) {
@@ -248,7 +323,10 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     const now = new Date().toISOString();
     database.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(now, user.id);
 
-    const token = signJwt({ sub: user.id, email: user.email, role: user.role }, jwtSecret);
+    const token = signJwt(
+      { sub: user.id, email: user.email, role: user.role, tv: Number(user.token_version || 1) },
+      jwtSecret
+    );
     return res.json({
       token,
       user: { id: user.id, email: user.email, name: user.name, role: user.role, status: user.status },
@@ -268,7 +346,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     return res.json({ ok: true, user: req.user });
   });
 
-  app.get('/v1/auth/token-info', (req, res) => {
+  app.get('/v1/auth/token-info', tokenLimiter, (req, res) => {
     const raw = String(req.query.token || '');
     if (!raw) return res.status(400).json({ error: 'Token is required' });
     const row = database
@@ -284,7 +362,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     return res.json({ valid: true, type: row.type, email: row.email, name: row.name, expiresAt: row.expires_at });
   });
 
-  app.post('/v1/auth/complete-invite', (req, res) => {
+  app.post('/v1/auth/complete-invite', tokenLimiter, (req, res) => {
     const raw = String(req.body?.token || '');
     const password = String(req.body?.password || '');
     const name = String(req.body?.name || '').trim();
@@ -305,15 +383,19 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
 
     const finalName = name || user.name || user.email.split('@')[0];
     const acceptedAt = tokenRow.type === 'invite' ? now : user.invite_accepted_at || now;
+    const nextTokenVersion = Number(user.token_version || 1) + 1;
     database
       .prepare(
-        `UPDATE users SET name = ?, password_hash = ?, status = 'active', invite_accepted_at = ?, last_login_at = ? WHERE id = ?`
+        `UPDATE users SET name = ?, password_hash = ?, status = 'active', token_version = ?, invite_accepted_at = ?, last_login_at = ? WHERE id = ?`
       )
-      .run(finalName, hashPassword(password), acceptedAt, now, user.id);
+      .run(finalName, hashPassword(password), nextTokenVersion, acceptedAt, now, user.id);
 
     database.prepare(`UPDATE auth_tokens SET used_at = ? WHERE token_hash = ?`).run(now, tokenRow.token_hash);
 
-    const jwt = signJwt({ sub: user.id, email: user.email, role: user.role }, jwtSecret);
+    const jwt = signJwt(
+      { sub: user.id, email: user.email, role: user.role, tv: nextTokenVersion },
+      jwtSecret
+    );
     return res.json({
       ok: true,
       token: jwt,
@@ -321,7 +403,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     });
   });
 
-  app.post('/v1/auth/forgot-password', async (req, res) => {
+  app.post('/v1/auth/forgot-password', forgotLimiter, async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) return res.status(400).json({ error: 'Email is required' });
 
@@ -397,7 +479,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
         return res.status(400).json({ error: 'Temporary password must be at least 8 characters' });
       }
       database
-        .prepare(`UPDATE users SET password_hash = ?, status = 'active' WHERE id = ?`)
+        .prepare(`UPDATE users SET password_hash = ?, status = 'active', token_version = COALESCE(token_version, 1) + 1 WHERE id = ?`)
         .run(hashPassword(tempPassword), target.id);
       return res.json({
         ok: true,
@@ -521,8 +603,10 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
       req.body?.status === 'active' || req.body?.status === 'disabled' ? req.body.status : target.status;
 
     database
-      .prepare(`UPDATE users SET role = ?, status = ? WHERE id = ?`)
-      .run(nextRole, nextStatus, targetId);
+      .prepare(
+        `UPDATE users SET role = ?, status = ?, token_version = CASE WHEN ? = 'disabled' THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END WHERE id = ?`
+      )
+      .run(nextRole, nextStatus, nextStatus, targetId);
 
     const updated = database
       .prepare(`SELECT id, email, name, role, status, created_at, last_login_at FROM users WHERE id = ?`)
@@ -542,6 +626,12 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
         id: recordingId,
       });
       const result = await store.initMultipart({ key, contentType });
+      database
+        .prepare(
+          `INSERT OR REPLACE INTO upload_sessions (upload_id, object_key, user_id, created_at)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(result.uploadId, key, req.user.id, new Date().toISOString());
       res.json({ recordingId, ...result, mode: store.mode });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -553,6 +643,9 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
       const { key, uploadId, partNumber } = req.body || {};
       if (!key || !uploadId || !partNumber) {
         return res.status(400).json({ error: 'key, uploadId, and partNumber are required' });
+      }
+      if (!assertUploadOwnership(req.user.id, key, uploadId)) {
+        return res.status(403).json({ error: 'Forbidden: upload session does not belong to your account' });
       }
       const result = await store.getPartUploadUrl({
         key,
@@ -572,8 +665,12 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
       if (!key || !uploadId || !Array.isArray(parts) || parts.length === 0) {
         return res.status(400).json({ error: 'key, uploadId, and non-empty parts[] are required' });
       }
+      if (!assertUploadOwnership(req.user.id, key, uploadId)) {
+        return res.status(403).json({ error: 'Forbidden: upload session does not belong to your account' });
+      }
 
       const stored = await store.completeMultipart({ key, uploadId, parts, metadata });
+      database.prepare(`DELETE FROM upload_sessions WHERE upload_id = ?`).run(uploadId);
       const recId = metadata.id || `rec-${crypto.randomBytes(4).toString('hex')}`;
       const shareToken = crypto.randomBytes(10).toString('hex');
       const now = stored.completedAt || new Date().toISOString();
@@ -641,7 +738,11 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     try {
       const { key, uploadId } = req.body || {};
       if (!uploadId) return res.status(400).json({ error: 'uploadId is required' });
+      if (!assertUploadOwnership(req.user.id, key, uploadId)) {
+        return res.status(403).json({ error: 'Forbidden: upload session does not belong to your account' });
+      }
       await store.abortMultipart({ key, uploadId });
+      database.prepare(`DELETE FROM upload_sessions WHERE upload_id = ?`).run(uploadId);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -690,7 +791,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     return res.json({ recording: serializeRecording(row, getSharesForKey(row.object_key)) });
   });
 
-  app.post('/v1/recordings/ai/regenerate', requireAuth, async (req, res) => {
+  app.post('/v1/recordings/ai/regenerate', requireAuth, aiRegenLimiter, async (req, res) => {
     const { key, sendEmail = false, forceRetranscribe = false } = req.body || {};
     if (!key) return res.status(400).json({ error: 'key is required' });
     const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
@@ -735,7 +836,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     return res.json({ ok: true, recording: serializeRecording(fresh, getSharesForKey(key)) });
   });
 
-  app.post('/v1/recordings/email-report', requireAuth, async (req, res) => {
+  app.post('/v1/recordings/email-report', requireAuth, emailReportLimiter, async (req, res) => {
     const { key, emails } = req.body || {};
     if (!key) return res.status(400).json({ error: 'key is required' });
     const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
@@ -746,7 +847,11 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     if (!report) {
       return res.status(400).json({ error: 'Generate the AI Meeting Report first before emailing it.' });
     }
-    const recipients = Array.isArray(emails) && emails.length > 0 ? emails : [req.user.email];
+    const requested = Array.isArray(emails) && emails.length > 0 ? emails : [req.user.email];
+    // Read-only viewers can only email the report to themselves; owners/editors/admins capped at 10 recipients
+    const recipients = canModifyRecording(req.user, row)
+      ? requested.slice(0, 10)
+      : [req.user.email];
     const results = await ai.sendReportEmailsForRow(row, report, utterances, recipients, getBaseUrl(req));
     const sentCount = results.filter((r) => r.sent).length;
     return res.json({

@@ -10,7 +10,7 @@ RUN cd backend && npm ci --omit=dev
 COPY backend/src ./backend/src
 COPY backend/public ./backend/public
 COPY extension ./extension
-RUN rm -rf ./extension/test
+RUN rm -rf ./extension/test && mkdir -p /data && chown -R node:node /app /data
 
 ENV NODE_ENV=production \
     PORT=8787 \
@@ -20,6 +20,8 @@ ENV NODE_ENV=production \
 
 VOLUME ["/data"]
 EXPOSE 8787
+
+USER node
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8787/health || exit 1

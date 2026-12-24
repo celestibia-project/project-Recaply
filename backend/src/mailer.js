@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { encryptSecret, decryptSecret } from './auth.js';
 
 function escHtml(s = '') {
   return String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -148,27 +149,27 @@ function wrapEmailHtml({ heading, preheader, bodyHtml, ctaLabel, ctaUrl, footerN
       <strong style="font-size:17px;color:#0F172A;letter-spacing:-0.02em;vertical-align:middle;">Recaply</strong>
     </div>
     <div style="padding:28px;">
-      <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#0F172A;">${heading}</h1>
-      <p style="margin:0 0 18px;font-size:14px;color:#475569;line-height:1.6;">${preheader}</p>
+      <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#0F172A;">${escHtml(heading)}</h1>
+      <p style="margin:0 0 18px;font-size:14px;color:#475569;line-height:1.6;">${escHtml(preheader)}</p>
       <div style="font-size:14px;color:#334155;line-height:1.65;">${bodyHtml}</div>
       ${
         ctaUrl
           ? `<div style="margin:24px 0 8px;">
-               <a href="${ctaUrl}" style="display:inline-block;padding:12px 22px;background:#1D63ED;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:600;font-size:14px;">${ctaLabel}</a>
+               <a href="${escHtml(ctaUrl)}" style="display:inline-block;padding:12px 22px;background:#1D63ED;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:600;font-size:14px;">${escHtml(ctaLabel)}</a>
              </div>
-             <p style="margin:12px 0 0;font-size:12px;color:#64748B;word-break:break-all;">Or copy this link: ${ctaUrl}</p>`
+             <p style="margin:12px 0 0;font-size:12px;color:#64748B;word-break:break-all;">Or copy this link: ${escHtml(ctaUrl)}</p>`
           : ''
       }
     </div>
     <div style="padding:16px 28px;background:#F8FAFC;border-top:1px solid #F1F5F9;font-size:12px;color:#64748B;">
-      ${footerNote || 'Sent by Recaply · Celestibia Meeting Workspace'}
+      ${escHtml(footerNote || 'Sent by Recaply · Celestibia Meeting Workspace')}
     </div>
   </div>
 </body>
 </html>`;
 }
 
-export function createMailer({ db, env = process.env }) {
+export function createMailer({ db, env = process.env, encryptionSecret = '' }) {
   function getStoredSmtp() {
     try {
       const row = db.prepare(`SELECT value FROM app_settings WHERE key = 'smtp'`).get();
@@ -184,7 +185,8 @@ export function createMailer({ db, env = process.env }) {
     const host = stored.host || env.SMTP_HOST || '';
     const port = Number(stored.port || env.SMTP_PORT || 587);
     const user = stored.user ?? env.SMTP_USER ?? '';
-    const pass = stored.pass ?? env.SMTP_PASS ?? '';
+    const rawPass = stored.pass ?? env.SMTP_PASS ?? '';
+    const pass = encryptionSecret ? decryptSecret(rawPass, encryptionSecret) : rawPass;
     const from = stored.from || env.SMTP_FROM || 'Recaply <noreply@celestibia.com>';
     const secure =
       typeof stored.secure === 'boolean'
@@ -258,12 +260,13 @@ export function createMailer({ db, env = process.env }) {
     },
     saveConfig(input = {}) {
       const prev = getConfig();
+      const plainPass = input.pass ? String(input.pass) : prev.pass;
       const next = {
         host: String(input.host || '').trim(),
         port: Number(input.port) || 587,
         secure: Boolean(input.secure),
         user: String(input.user || '').trim(),
-        pass: input.pass ? String(input.pass) : prev.pass,
+        pass: encryptionSecret ? encryptSecret(plainPass, encryptionSecret) : plainPass,
         from: String(input.from || '').trim() || 'Recaply <noreply@celestibia.com>',
       };
       db.prepare(

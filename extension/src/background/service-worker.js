@@ -33,14 +33,30 @@ let state = {
 
 let tickInterval = null;
 
+const TRUSTED_WEB_ORIGIN = 'https://recaply.celestibia.com';
+
+function isTrustedWebSender(sender) {
+  const url = sender?.url || sender?.tab?.url || '';
+  return url.startsWith(`${TRUSTED_WEB_ORIGIN}/`);
+}
+
+function isExtensionPageSender(sender) {
+  if (sender?.id !== chrome.runtime.id) return false;
+  const url = sender?.url || '';
+  return url.startsWith(chrome.runtime.getURL(''));
+}
+
 async function getSettings() {
   const res = await chrome.storage.local.get(['settings']);
-  return { ...DEFAULT_SETTINGS, ...(res.settings || {}) };
+  return { ...DEFAULT_SETTINGS, ...(res.settings || {}), apiBaseUrl: TRUSTED_WEB_ORIGIN };
 }
 
 async function saveSettings(partial) {
   const current = await getSettings();
-  const next = { ...current, ...partial };
+  const safePartial = { ...(partial || {}) };
+  // Lock apiBaseUrl to trusted Recaply production origin so JWTs can never be redirected
+  delete safePartial.apiBaseUrl;
+  const next = { ...current, ...safePartial, apiBaseUrl: TRUSTED_WEB_ORIGIN };
   await chrome.storage.local.set({ settings: next });
   return next;
 }
@@ -87,7 +103,7 @@ async function sendExtensionHeartbeat(tokenOverride = '') {
 async function notifyWebTabsLogin(token, user) {
   try {
     const tabs = await chrome.tabs.query({
-      url: ['https://recaply.celestibia.com/*', 'http://localhost:8787/*'],
+      url: [`${TRUSTED_WEB_ORIGIN}/*`],
     });
     for (const tab of tabs) {
       chrome.tabs.sendMessage(tab.id, { type: 'PUSH_EXTENSION_LOGIN', token, user }).catch(() => {});
@@ -100,7 +116,7 @@ async function notifyWebTabsLogin(token, user) {
 async function pullAuthFromOpenWebTab() {
   try {
     const tabs = await chrome.tabs.query({
-      url: ['https://recaply.celestibia.com/*', 'http://localhost:8787/*'],
+      url: [`${TRUSTED_WEB_ORIGIN}/*`],
     });
     for (const tab of tabs) {
       const res = await chrome.tabs.sendMessage(tab.id, { type: 'READ_WEB_SESSION' }).catch(() => null);
@@ -119,7 +135,7 @@ async function pullAuthFromOpenWebTab() {
 async function notifyWebTabsLogout() {
   try {
     const tabs = await chrome.tabs.query({
-      url: ['https://recaply.celestibia.com/*', 'http://localhost:8787/*'],
+      url: [`${TRUSTED_WEB_ORIGIN}/*`],
     });
     for (const tab of tabs) {
       chrome.tabs.sendMessage(tab.id, { type: 'FORCE_WEB_LOGOUT' }).catch(() => {});
@@ -583,6 +599,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       switch (msg.type) {
         case 'SYNC_AUTH_FROM_WEB': {
+          if (!isTrustedWebSender(sender)) throw new Error('Unauthorized sender');
           if (msg.token) {
             await saveAuthSession(msg.token, msg.user || null);
             await sendExtensionHeartbeat(msg.token);
@@ -591,6 +608,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case 'LOGOUT_FROM_WEB': {
+          if (!isTrustedWebSender(sender)) throw new Error('Unauthorized sender');
           await saveAuthSession('', null);
           sendResponse({ ok: true });
           break;
@@ -656,6 +674,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case 'GET_EXTENSION_AUTH': {
+          if (!isTrustedWebSender(sender) && !isExtensionPageSender(sender)) {
+            throw new Error('Unauthorized sender');
+          }
           const auth = await getAuthSession();
           sendResponse({ ok: true, auth });
           break;
@@ -687,6 +708,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case 'LOGIN_USER': {
+          if (!isExtensionPageSender(sender)) throw new Error('Unauthorized sender');
           const settings = await getSettings();
           const base = settings.apiBaseUrl.replace(/\/+$/, '');
           const res = await fetch(`${base}/v1/auth/login`, {
@@ -712,6 +734,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case 'LOGOUT_USER': {
+          if (!isExtensionPageSender(sender)) throw new Error('Unauthorized sender');
           await saveAuthSession('', null);
           await notifyWebTabsLogout();
           sendResponse({ ok: true });
@@ -736,6 +759,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, marker: addMarker(msg.label), state });
           break;
         case 'SAVE_SETTINGS':
+          if (!isExtensionPageSender(sender)) throw new Error('Unauthorized sender');
           sendResponse({ ok: true, settings: await saveSettings(msg.settings || {}) });
           break;
         case 'CHECK_UPDATE':
