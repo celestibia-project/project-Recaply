@@ -182,10 +182,10 @@ function updateBadge() {
   }
 }
 
-function broadcastState() {
+function broadcastState(includeTab = false) {
   chrome.runtime.sendMessage({ type: 'STATE_UPDATED', state }).catch(() => {});
-  if (state.tabId) {
-    chrome.tabs.sendMessage(state.tabId, { type: 'STATE_UPDATED', state }).catch(() => {});
+  if (includeTab && state.tabId) {
+    chrome.tabs.sendMessage(state.tabId, { type: 'STATE_UPDATED', state: { status: state.status } }).catch(() => {});
   }
 }
 
@@ -392,7 +392,9 @@ async function startRecording({ tabId, titleOverride, captureModeOverride } = {}
       meetingMicSync: settings.meetingMicSync !== false,
       aiNoiseSuppression: settings.aiNoiseSuppression !== false,
       micDeviceId: settings.micDeviceId || '',
-      initialMeetingMicMuted: Boolean(initialMic?.detected && initialMic?.muted),
+      initialMeetingMicMuted: activeInfo.detected
+        ? (initialMic?.detected ? Boolean(initialMic.muted) : true)
+        : false,
       initialMeetingMicDetected: Boolean(initialMic?.detected),
       videoResolution: settings.videoResolution,
       apiBaseUrl: settings.apiBaseUrl,
@@ -438,7 +440,7 @@ async function startRecording({ tabId, titleOverride, captureModeOverride } = {}
 
   updateBadge();
   startTimer();
-  broadcastState();
+  broadcastState(true);
   return state;
 }
 
@@ -447,7 +449,7 @@ async function pauseRecording() {
   await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_PAUSE' });
   state.status = 'paused';
   updateBadge();
-  broadcastState();
+  broadcastState(true);
   return state;
 }
 
@@ -456,7 +458,7 @@ async function resumeRecording() {
   await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_RESUME' });
   state.status = 'recording';
   updateBadge();
-  broadcastState();
+  broadcastState(true);
   return state;
 }
 
@@ -492,9 +494,9 @@ async function stopRecording() {
       lastError: res?.ok ? null : res?.error || 'Could not finalize upload',
     };
     updateBadge();
-    broadcastState();
+    broadcastState(true);
     if (prevTabId) {
-      chrome.tabs.sendMessage(prevTabId, { type: 'STATE_UPDATED', state }).catch(() => {});
+      chrome.tabs.sendMessage(prevTabId, { type: 'STATE_UPDATED', state: { status: 'idle' } }).catch(() => {});
     }
     return res?.ok ? res.data : null;
   } catch (err) {
@@ -590,16 +592,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case 'MEETING_MIC_STATE': {
           if (state.status !== 'idle' && sender.tab?.id && sender.tab.id === state.tabId) {
-            state.meetingMicDetected = Boolean(msg.detected);
-            state.meetingMicMuted = Boolean(msg.detected && msg.muted);
+            const nextDetected = Boolean(msg.detected);
+            // Fail-closed on meeting tabs: if controls disappear (lobby/post-call), keep mic muted
+            const nextMuted = nextDetected ? Boolean(msg.muted) : true;
+            const changed =
+              state.meetingMicDetected !== nextDetected || state.meetingMicMuted !== nextMuted;
+            if (changed) {
+              state.meetingMicDetected = nextDetected;
+              state.meetingMicMuted = nextMuted;
+              chrome.runtime
+                .sendMessage({
+                  target: 'offscreen',
+                  type: 'OFFSCREEN_MEETING_MIC_STATE',
+                  payload: { muted: state.meetingMicMuted, detected: state.meetingMicDetected },
+                })
+                .catch(() => {});
+              broadcastState(false);
+            }
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'MEETING_CALL_ENDED': {
+          if (
+            (state.status === 'recording' || state.status === 'paused') &&
+            sender.tab?.id &&
+            sender.tab.id === state.tabId
+          ) {
+            // Immediately mute mic and auto-stop cleanly 2s after user leaves the meeting
+            state.meetingMicMuted = true;
             chrome.runtime
               .sendMessage({
                 target: 'offscreen',
                 type: 'OFFSCREEN_MEETING_MIC_STATE',
-                payload: { muted: state.meetingMicMuted, detected: state.meetingMicDetected },
+                payload: { muted: true, detected: true },
               })
               .catch(() => {});
-            broadcastState();
+            broadcastState(false);
+            const endedRecordingId = state.recordingId;
+            setTimeout(() => {
+              if (
+                state.recordingId === endedRecordingId &&
+                (state.status === 'recording' || state.status === 'paused')
+              ) {
+                stopRecording().catch(() => {});
+              }
+            }, 2000);
           }
           sendResponse({ ok: true });
           break;
@@ -621,14 +659,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           } else {
             sendExtensionHeartbeat(auth.token).catch(() => {});
           }
-          const updateInfo = await checkForExtensionUpdate();
+          const cached = await chrome.storage.local.get(['extensionUpdateInfo']);
+          // Refresh update check asynchronously so popup opens in <10ms instead of blocking on network!
+          checkForExtensionUpdate().catch(() => {});
           sendResponse({
             ok: true,
             state,
             settings,
             auth,
             activeTab,
-            updateInfo,
+            updateInfo: cached.extensionUpdateInfo || null,
             version: chrome.runtime.getManifest().version,
           });
           break;

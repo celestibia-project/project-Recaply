@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -10,9 +12,11 @@ const execFileAsync = promisify(execFile);
 async function remuxWebmForSeeking(filePath) {
   const tmpFixed = `${filePath}.fixed.webm`;
   try {
-    await execFileAsync('ffmpeg', ['-y', '-i', filePath, '-c', 'copy', tmpFixed], {
-      timeout: 15000,
-    });
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-fflags', '+genpts', '-i', filePath, '-c', 'copy', '-avoid_negative_ts', 'make_zero', tmpFixed],
+      { timeout: 30000 }
+    );
     const stat = await fsp.stat(tmpFixed);
     if (stat.size > 0) {
       await fsp.rename(tmpFixed, filePath);
@@ -151,11 +155,41 @@ export class S3StorageAdapter {
       })
     );
 
+    // Lossless remux for production S3 WebM files (<= 200 MB) so Duration header, seekbar Cues, and monotonic DTS are always valid
+    let remuxedSize = null;
+    const rawSize = Number(metadata?.sizeBytes || 0);
+    if (key.endsWith('.webm') && (rawSize === 0 || rawSize <= 200 * 1024 * 1024)) {
+      const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'recaply-remux-'));
+      const tmpFile = path.join(tmpDir, 'recording.webm');
+      try {
+        const obj = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+        await pipeline(obj.Body, fs.createWriteStream(tmpFile));
+        const fixedBytes = await remuxWebmForSeeking(tmpFile);
+        if (fixedBytes && fixedBytes > 0) {
+          await this.client.send(
+            new PutObjectCommand({
+              Bucket: this.bucket,
+              Key: key,
+              Body: fs.createReadStream(tmpFile),
+              ContentLength: fixedBytes,
+              ContentType: 'video/webm',
+            })
+          );
+          remuxedSize = fixedBytes;
+        }
+      } catch (err) {
+        console.warn(`[Recaply] Non-fatal S3 WebM remux skipped for ${key}: ${err.message}`);
+      } finally {
+        await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
     const completedAt = new Date();
     const expiresAt = new Date(completedAt.getTime() + this.retentionDays * 24 * 60 * 60 * 1000);
 
     const record = {
       ...metadata,
+      ...(remuxedSize ? { sizeBytes: remuxedSize } : {}),
       key,
       bucket: this.bucket,
       s3Uri: `s3://${this.bucket}/${key}`,

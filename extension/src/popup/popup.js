@@ -8,6 +8,9 @@ const PLATFORM_SVGS = {
 };
 
 let currentData = null;
+let micNudgeChecked = false;
+let lastRenderedPlatformKey = '';
+let lastRenderedHighlightsKey = '';
 
 // Smooth 60fps interpolated audio visualizer state
 const BAR_COUNT = 24;
@@ -161,7 +164,10 @@ function renderState() {
   const platLabel = meeting?.platformLabel || activeTab?.detected?.label || 'Active Chrome Tab';
   const title = meeting?.title || activeTab?.title || 'Open Meet, Zoom Web, or Teams';
 
-  document.getElementById('platform-badge-icon').innerHTML = PLATFORM_SVGS[platKey] || PLATFORM_SVGS.generic;
+  if (lastRenderedPlatformKey !== platKey) {
+    document.getElementById('platform-badge-icon').innerHTML = PLATFORM_SVGS[platKey] || PLATFORM_SVGS.generic;
+    lastRenderedPlatformKey = platKey;
+  }
   document.getElementById('platform-subtitle').textContent = platLabel;
   document.getElementById('meeting-title').textContent = title;
 
@@ -239,18 +245,25 @@ document.querySelectorAll('.source-card').forEach((card) => {
   document.getElementById('btn-stop').disabled = state.status === 'finalizing';
 
   const markers = state.markers || [];
-  document.getElementById('highlights-card').classList.toggle('hidden', markers.length === 0);
-  document.getElementById('highlights-count').textContent = `${markers.length} saved`;
-  document.getElementById('highlights-list').innerHTML = markers
-    .slice(0, 4)
-    .map((m) => `<div class="highlight-item"><span class="highlight-ts mono">${m.time}</span><span>${escapeHtml(m.label)}</span></div>`)
-    .join('');
+  const highlightsKey = markers.map((m) => `${m.time}:${m.label}`).join('|');
+  if (highlightsKey !== lastRenderedHighlightsKey) {
+    lastRenderedHighlightsKey = highlightsKey;
+    document.getElementById('highlights-card').classList.toggle('hidden', markers.length === 0);
+    document.getElementById('highlights-count').textContent = `${markers.length} saved`;
+    document.getElementById('highlights-list').innerHTML = markers
+      .slice(0, 4)
+      .map((m) => `<div class="highlight-item"><span class="highlight-ts mono">${m.time}</span><span>${escapeHtml(m.label)}</span></div>`)
+      .join('');
+  }
 
   if (state.lastError) showAlert(state.lastError, true);
   else if (state.micWarning) showAlert(state.micWarning, false);
   else showAlert('');
 
-  updateMicNudge();
+  if (!micNudgeChecked) {
+    micNudgeChecked = true;
+    updateMicNudge();
+  }
 }
 
 async function refresh() {

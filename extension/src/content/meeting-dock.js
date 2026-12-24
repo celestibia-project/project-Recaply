@@ -45,21 +45,49 @@
   let dismissed = false;
   let tipText = '';
   let tipTimer = null;
-  let latestState = { status: 'idle' };
+  let latestStatus = 'idle';
   let dockBehavior = 'prompt';
+  let callEndedNotified = false;
+
+  // --- Detect if user has left/ended the meeting (to auto-stop & mute cleanly) ---
+  function detectCallEnded() {
+    const hostName = window.location.hostname.toLowerCase();
+    if (hostName === 'meet.google.com') {
+      const headings = document.querySelectorAll('h1, h2, [role="heading"]');
+      for (const el of headings) {
+        const txt = (el.textContent || '').trim().toLowerCase();
+        if (
+          txt.includes("you've left the meeting") ||
+          txt.includes('you left the meeting') ||
+          txt.includes('the call ended') ||
+          txt.includes('you have left the meeting')
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (hostName.endsWith('zoom.us')) {
+      const text = (document.body?.innerText || '').slice(0, 800).toLowerCase();
+      return text.includes('this meeting has been ended') || text.includes('you have left the meeting');
+    }
+    if (hostName === 'teams.microsoft.com' || hostName === 'teams.live.com') {
+      const text = (document.body?.innerText || '').slice(0, 800).toLowerCase();
+      return text.includes('you left the meeting') || text.includes('call ended');
+    }
+    return false;
+  }
 
   // --- Meeting Mute State Detection (WebRTC + DOM for Google Meet, Zoom Web, Microsoft Teams) ---
   function detectDomMicState() {
     const hostName = window.location.hostname.toLowerCase();
 
-    // 1. Google Meet
     if (hostName === 'meet.google.com') {
       const mutedToggleButtons = document.querySelectorAll(
         'button[data-is-muted], [role="button"][data-is-muted], button[jsname="BOHaEe"]'
       );
       for (const el of mutedToggleButtons) {
         const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
-        // Exclude camera/video/settings toggles that also carry data-is-muted
         if (/\b(camera|video|setting|caption|present|screen|leave|hand)\b/.test(label)) continue;
         const isMicLike =
           /\b(microphone|mic|audio)\b/.test(label) ||
@@ -70,17 +98,16 @@
         if (dataMuted === 'true') return { detected: true, muted: true };
         if (dataMuted === 'false') return { detected: true, muted: false };
       }
-      const fallbackButtons = document.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+      const fallbackButtons = document.querySelectorAll('button[aria-label*="microphone" i], button[aria-label*="mic" i]');
       for (const el of fallbackButtons) {
         const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
-        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting|select|test|speaker)\b/.test(label)) continue;
+        if (/\b(camera|video|setting|select|test|speaker)\b/.test(label)) continue;
         if (/\b(turn on|unmute)\b/.test(label)) return { detected: true, muted: true };
         if (/\b(turn off|mute)\b/.test(label)) return { detected: true, muted: false };
       }
       return { detected: false, muted: false };
     }
 
-    // 2. Zoom Web Client
     if (hostName.endsWith('zoom.us')) {
       const candidates = document.querySelectorAll(
         'button[aria-label*="mute" i], button[aria-label*="audio" i], .join-audio-container button'
@@ -94,7 +121,6 @@
       return { detected: false, muted: false };
     }
 
-    // 3. Microsoft Teams Web
     if (hostName === 'teams.microsoft.com' || hostName === 'teams.live.com') {
       const btn =
         document.querySelector('#microphone-button') ||
@@ -113,48 +139,65 @@
   }
 
   function detectMeetingMicState() {
+    const ended = detectCallEnded();
+    if (ended) {
+      return { detected: true, muted: true, callEnded: true };
+    }
     const dom = detectDomMicState();
     const rtcRaw = document.documentElement?.dataset?.recaplyRtcMicMuted;
     const rtcKnown = rtcRaw === 'true' || rtcRaw === 'false';
     const rtcMuted = rtcRaw === 'true';
 
     if (dom.detected && rtcKnown) {
-      // If either WebRTC audio sender OR the call's mute button indicates muted -> stay muted
-      return { detected: true, muted: dom.muted || rtcMuted };
+      return { detected: true, muted: dom.muted || rtcMuted, callEnded: false };
     }
-    if (dom.detected) return dom;
-    if (rtcKnown) return { detected: true, muted: rtcMuted };
-    return { detected: false, muted: false };
+    if (dom.detected) return { ...dom, callEnded: false };
+    if (rtcKnown) return { detected: true, muted: rtcMuted, callEnded: false };
+    // Fail-closed on meeting domains: if call controls aren't visible yet (lobby/post-call), keep mic muted
+    return { detected: false, muted: true, callEnded: false };
   }
 
   let lastReportedKey = '';
   let syncDebounce = null;
 
   function reportMeetingMicState(force = false) {
+    if (latestStatus !== 'recording' && latestStatus !== 'paused') return null;
+
     const info = detectMeetingMicState();
-    const key = `${info.detected}:${info.muted}`;
+    if (info.callEnded && !callEndedNotified) {
+      callEndedNotified = true;
+      chrome.runtime.sendMessage({ type: 'MEETING_CALL_ENDED' }).catch(() => {});
+    }
+
+    const key = `${info.detected}:${info.muted}:${info.callEnded}`;
     if (!force && key === lastReportedKey) return info;
     lastReportedKey = key;
-    chrome.runtime.sendMessage({
-      type: 'MEETING_MIC_STATE',
-      detected: info.detected,
-      muted: info.muted,
-    }).catch(() => {});
+    chrome.runtime
+      .sendMessage({
+        type: 'MEETING_MIC_STATE',
+        detected: info.detected,
+        muted: info.muted,
+      })
+      .catch(() => {});
     return info;
   }
 
   function scheduleMicCheck() {
-    clearTimeout(syncDebounce);
-    syncDebounce = setTimeout(() => reportMeetingMicState(false), 80);
+    if (latestStatus !== 'recording' && latestStatus !== 'paused') return;
+    if (syncDebounce) return;
+    syncDebounce = setTimeout(() => {
+      syncDebounce = null;
+      reportMeetingMicState(false);
+    }, 250);
   }
 
+  // Lightweight observer: ONLY watches mute/call-state attributes (never heavy subtree childList scans on 2+ user calls)
   const observer = new MutationObserver(scheduleMicCheck);
   if (document.body) {
     observer.observe(document.body, {
       subtree: true,
-      childList: true,
       attributes: true,
-      attributeFilter: ['data-is-muted', 'aria-label', 'aria-pressed', 'aria-checked', 'data-state', 'title'],
+      attributeFilter: ['data-is-muted', 'data-state'],
     });
   }
   if (document.documentElement) {
@@ -163,11 +206,13 @@
       attributeFilter: ['data-recaply-rtc-mic-muted'],
     });
   }
+
+  // Gentle 750ms check while actively recording (catches DOM-only changes + call-ended screens at near-zero CPU)
   setInterval(() => {
-    if (latestState.status === 'recording' || latestState.status === 'paused') {
+    if (latestStatus === 'recording' || latestStatus === 'paused') {
       reportMeetingMicState(false);
     }
-  }, 500);
+  }, 750);
 
   function showTip(text) {
     tipText = text;
@@ -180,11 +225,11 @@
   }
 
   function render() {
-    const isActive = latestState.status !== 'idle';
+    const isActive = latestStatus !== 'idle';
 
     // CRITICAL: Always hide in-tab overlay while recording so it is NEVER burned into the captured video!
     if (isActive || dockBehavior !== 'prompt' || dismissed) {
-      root.innerHTML = '';
+      if (root.innerHTML !== '') root.innerHTML = '';
       return;
     }
 
@@ -214,10 +259,18 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'STATE_UPDATED' && msg.state) {
-      latestState = msg.state;
-      render();
-      if (latestState.status === 'recording') {
-        reportMeetingMicState(true);
+      const prevStatus = latestStatus;
+      latestStatus = msg.state.status || 'idle';
+      if (prevStatus !== latestStatus) {
+        if (latestStatus === 'idle') {
+          callEndedNotified = false;
+          lastReportedKey = '';
+        }
+        render();
+        // Only sync once on transition INTO recording (breaks the previous infinite IPC ping-pong loop!)
+        if (latestStatus === 'recording' && prevStatus === 'idle') {
+          reportMeetingMicState(true);
+        }
       }
       return false;
     }
@@ -230,10 +283,9 @@
 
   chrome.runtime.sendMessage({ type: 'GET_FULL_STATE' }, (res) => {
     if (res?.ok) {
-      latestState = res.state || latestState;
+      latestStatus = res.state?.status || 'idle';
       dockBehavior = res.settings?.dockBehavior || 'prompt';
       render();
-      reportMeetingMicState(true);
     }
   });
 })();
