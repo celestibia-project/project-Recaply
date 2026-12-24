@@ -104,6 +104,12 @@ body {
 .cloud-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--emerald); flex-shrink: 0; }
 .cloud-dot.syncing { background: var(--primary); animation: pulse 1.2s ease-in-out infinite; }
 
+.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #FFFFFF; border: 1px solid var(--border-soft); border-radius: 12px; padding: 4px; }
+.mode-btn { cursor: pointer; border: none; border-radius: 9px; background: transparent; color: var(--ink-secondary); font-size: 11.5px; font-weight: 600; padding: 7px 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: all 140ms ease; }
+.mode-btn:hover { color: var(--ink); background: var(--surface-subtle); }
+.mode-btn.active { background: var(--primary-soft); color: var(--primary-text); }
+.mode-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
 .sources-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .source-card { cursor: pointer; background: #FFFFFF; border: 1px solid var(--border-soft); border-radius: 12px; padding: 9px; text-align: left; }
 .source-card.active { border-color: #93C5FD; background: #FAFCFF; }

@@ -48,17 +48,24 @@
   let latestState = { status: 'idle' };
   let dockBehavior = 'prompt';
 
-  // --- Meeting Mute State Detection (Google Meet, Zoom Web, Microsoft Teams) ---
-  function detectMeetingMicState() {
+  // --- Meeting Mute State Detection (WebRTC + DOM for Google Meet, Zoom Web, Microsoft Teams) ---
+  function detectDomMicState() {
     const hostName = window.location.hostname.toLowerCase();
 
     // 1. Google Meet
     if (hostName === 'meet.google.com') {
-      const mutedToggleButtons = document.querySelectorAll('button[data-is-muted], [role="button"][data-is-muted]');
+      const mutedToggleButtons = document.querySelectorAll(
+        'button[data-is-muted], [role="button"][data-is-muted], button[jsname="BOHaEe"]'
+      );
       for (const el of mutedToggleButtons) {
         const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
-        // Exclude camera/video toggles that also carry data-is-muted
-        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting)\b/.test(label)) continue;
+        // Exclude camera/video/settings toggles that also carry data-is-muted
+        if (/\b(camera|video|setting|caption|present|screen|leave|hand)\b/.test(label)) continue;
+        const isMicLike =
+          /\b(microphone|mic|audio)\b/.test(label) ||
+          /\(\s*(?:⌘|ctrl)\s*\+\s*d\s*\)/i.test(label) ||
+          el.getAttribute('jsname') === 'BOHaEe';
+        if (!isMicLike) continue;
         const dataMuted = el.getAttribute('data-is-muted');
         if (dataMuted === 'true') return { detected: true, muted: true };
         if (dataMuted === 'false') return { detected: true, muted: false };
@@ -66,7 +73,7 @@
       const fallbackButtons = document.querySelectorAll('button[aria-label], [role="button"][aria-label]');
       for (const el of fallbackButtons) {
         const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
-        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting|select|test)\b/.test(label)) continue;
+        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting|select|test|speaker)\b/.test(label)) continue;
         if (/\b(turn on|unmute)\b/.test(label)) return { detected: true, muted: true };
         if (/\b(turn off|mute)\b/.test(label)) return { detected: true, muted: false };
       }
@@ -80,7 +87,7 @@
       );
       for (const el of candidates) {
         const label = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.trim().toLowerCase();
-        if (!label || /\b(video|camera|speaker|all)\b/.test(label)) continue;
+        if (!label || /\b(video|camera|speaker|all|setting)\b/.test(label)) continue;
         if (/\b(unmute|join audio)\b/.test(label)) return { detected: true, muted: true };
         if (/\bmute\b/.test(label)) return { detected: true, muted: false };
       }
@@ -102,6 +109,21 @@
       return { detected: false, muted: false };
     }
 
+    return { detected: false, muted: false };
+  }
+
+  function detectMeetingMicState() {
+    const dom = detectDomMicState();
+    const rtcRaw = document.documentElement?.dataset?.recaplyRtcMicMuted;
+    const rtcKnown = rtcRaw === 'true' || rtcRaw === 'false';
+    const rtcMuted = rtcRaw === 'true';
+
+    if (dom.detected && rtcKnown) {
+      // If either WebRTC audio sender OR the call's mute button indicates muted -> stay muted
+      return { detected: true, muted: dom.muted || rtcMuted };
+    }
+    if (dom.detected) return dom;
+    if (rtcKnown) return { detected: true, muted: rtcMuted };
     return { detected: false, muted: false };
   }
 
@@ -135,11 +157,17 @@
       attributeFilter: ['data-is-muted', 'aria-label', 'aria-pressed', 'aria-checked', 'data-state', 'title'],
     });
   }
+  if (document.documentElement) {
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-recaply-rtc-mic-muted'],
+    });
+  }
   setInterval(() => {
     if (latestState.status === 'recording' || latestState.status === 'paused') {
       reportMeetingMicState(false);
     }
-  }, 1000);
+  }, 500);
 
   function showTip(text) {
     tipText = text;

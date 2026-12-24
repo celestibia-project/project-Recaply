@@ -4,10 +4,12 @@ export const DEFAULT_SETTINGS = {
   videoResolution: '1080p',
   chunkSizeMb: 5,
   dockBehavior: 'prompt', // 'prompt' | 'off'
+  captureMode: 'screen', // 'screen' (Full Screen/Window + Meeting Audio) | 'tab' (Meeting Tab only)
   captureVideo: true,
   captureTabAudio: true,
   captureMic: true,
   meetingMicSync: true,
+  aiNoiseSuppression: true,
   micDeviceId: '',
   micDeviceLabel: '',
 };

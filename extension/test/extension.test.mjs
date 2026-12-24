@@ -84,9 +84,18 @@ test('manifest.json is valid MV3 and all referenced files exist', () => {
     ...manifest.content_scripts.flatMap((c) => c.js),
     'src/offscreen/offscreen.html',
     'src/offscreen/offscreen.js',
+    'src/offscreen/rnnoise-worklet.js',
+    'src/offscreen/vendor/rnnoise.js',
+    'src/offscreen/vendor/rnnoise.wasm',
   ];
 
   for (const rel of filesToCheck) {
     assert.ok(fs.existsSync(path.join(extRoot, rel)), `Missing file referenced in manifest: ${rel}`);
   }
+  assert.ok(manifest.permissions.includes('desktopCapture'), 'desktopCapture permission required for screen sharing');
+  assert.ok(manifest.permissions.includes('scripting'), 'scripting permission required for already-open meeting tabs');
+  assert.ok(
+    manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"),
+    'wasm-unsafe-eval CSP required for RNNoise AudioWorklet'
+  );
 });

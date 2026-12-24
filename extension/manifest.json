@@ -2,9 +2,12 @@
   "manifest_version": 3,
   "name": "Recaply — Meeting Recorder",
   "short_name": "Recaply",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4KwC9785BzDDWeQpTdEwUjpJb5ncgmky1jMibzvRlbOL+Qoydj1NrSzO5zcsH7IdSAbUhBhV6El+oxc5BNFl9RNGJOag3nuZtC5qu2gw70TFFcHKK3oqPowQ7SSQoBnRtD0vBvsWZO9ZMm8ABz5FV1uuyAKgkps6KOlq9/e77K8BpJTQmfggOup4VTmr2m4v62IONfYXsQsd9Wp0qAmgY0cxJ3Bxtg5DWrPUOKxxH/cUYgzymZ9bBTd8kWfWTnuN7b0s78tPiydvM9x2W6ybHCC2EUeDXRIrQ4EyHrVcEO/OXAaCa74j0WnPHsUcBLyw+tYByi2p77IQGp8F9OMU7wIDAQAB",
-  "description": "Record Google Meet, Zoom Web, and Microsoft Teams calls with shared screen and full team audio, synced to your Recaply workspace.",
+  "description": "Record Google Meet, Zoom Web, and Microsoft Teams calls with full screen sharing, AI noise suppression, and team audio synced to Recaply.",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -28,6 +31,8 @@
   },
   "permissions": [
     "tabCapture",
+    "desktopCapture",
+    "scripting",
     "offscreen",
     "tabs",
     "storage",
@@ -44,6 +49,18 @@
     "http://localhost:8787/*"
   ],
   "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://*.zoom.us/wc/*",
+        "https://*.zoom.us/j/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*"
+      ],
+      "js": ["src/content/mic-hook-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
     {
       "matches": [
         "https://meet.google.com/*",

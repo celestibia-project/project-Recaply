@@ -21,9 +21,10 @@ let state = {
   micBars: new Array(24).fill(0.05),
   micActive: false,
   tabAudioActive: false,
+  rnnoiseActive: false,
+  captureMode: 'screen',
   meetingMicMuted: false,
   meetingMicDetected: false,
-  micGateOpen: false,
   markers: [],
   micWarning: null,
   lastError: null,
@@ -214,8 +215,8 @@ async function ensureOffscreenDocument() {
 
   await chrome.offscreen.createDocument({
     url: OFFSCREEN_URL,
-    reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
-    justification: 'Capture active meeting tab video/audio, mix microphone, and upload to Recaply',
+    reasons: ['USER_MEDIA', 'DISPLAY_MEDIA', 'AUDIO_PLAYBACK'],
+    justification: 'Capture meeting tab/screen video, digital meeting audio, AI-denoised microphone, and upload to Recaply',
   });
 }
 
@@ -263,37 +264,115 @@ async function getActiveTabInfo() {
   };
 }
 
-async function startRecording({ tabId, titleOverride } = {}) {
+async function ensureMeetingMuteWatcher(tabId) {
+  let info = await chrome.tabs
+    .sendMessage(tabId, { type: 'QUERY_MEETING_MIC_STATE' })
+    .catch(() => null);
+  if (info) return info;
+
+  // Already-open Meet/Zoom/Teams tab after extension reload -> inject dock + mute watcher automatically!
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['src/content/meeting-dock.js'],
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    info = await chrome.tabs
+      .sendMessage(tabId, { type: 'QUERY_MEETING_MIC_STATE' })
+      .catch(() => null);
+  } catch {
+    // non-scriptable tab (e.g. chrome://)
+  }
+  return info || { detected: false, muted: false };
+}
+
+function chooseDesktopSource(targetTab) {
+  return new Promise((resolve) => {
+    chrome.desktopCapture.chooseDesktopMedia(
+      ['screen', 'window', 'tab', 'audio'],
+      targetTab,
+      (streamId, options) => {
+        if (chrome.runtime.lastError || !streamId) {
+          resolve({ desktopStreamId: '', canRequestAudioTrack: false });
+        } else {
+          resolve({
+            desktopStreamId: streamId,
+            canRequestAudioTrack: Boolean(options?.canRequestAudioTrack),
+          });
+        }
+      }
+    );
+  });
+}
+
+async function startRecording({ tabId, titleOverride, captureModeOverride } = {}) {
   if (state.status !== 'idle') throw new Error('Recording is already in progress');
   const auth = await getAuthSession();
   if (!auth.token) throw new Error('Please sign in to Recaply first.');
 
   const settings = await getSettings();
+  const captureMode = captureModeOverride || settings.captureMode || 'screen';
   let targetTabId = tabId;
+  let activeTabObj = null;
   let activeInfo = null;
 
   if (!targetTabId) {
-    activeInfo = await getActiveTabInfo();
-    if (!activeInfo?.tabId) throw new Error('No active Chrome tab found to record');
-    targetTabId = activeInfo.tabId;
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab?.id) throw new Error('No active Chrome tab found to record');
+    activeTabObj = tab;
+    targetTabId = tab.id;
   } else {
-    const tab = await chrome.tabs.get(targetTabId);
-    const detected = detectPlatformFromUrl(tab.url || '');
-    activeInfo = { tabId: tab.id, url: tab.url || '', title: cleanTabTitle(tab.title), detected };
+    activeTabObj = await chrome.tabs.get(targetTabId);
   }
 
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
-  await ensureOffscreenDocument();
+  const detected = detectPlatformFromUrl(activeTabObj.url || '');
+  activeInfo = {
+    tabId: activeTabObj.id,
+    url: activeTabObj.url || '',
+    title: cleanTabTitle(activeTabObj.title),
+    detected,
+  };
 
-  // Query current meeting mute state from Google Meet / Zoom / Teams before starting capture
-  const initialMic = await chrome.tabs
-    .sendMessage(targetTabId, { type: 'QUERY_MEETING_MIC_STATE' })
-    .catch(() => ({ detected: false, muted: false }));
+  // Ensure meeting mute sync works even if Meet/Zoom/Teams was already open before extension update
+  const initialMic = activeInfo.detected
+    ? await ensureMeetingMuteWatcher(targetTabId)
+    : { detected: false, muted: false };
+
+  // Grab tabCapture streamId BEFORE opening desktopCapture picker (while user gesture is fresh!)
+  let tabStreamId = '';
+  if (captureMode === 'tab') {
+    tabStreamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
+  } else if (settings.captureTabAudio && activeInfo.detected) {
+    try {
+      tabStreamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
+    } catch {
+      tabStreamId = '';
+    }
+  }
+
+  let desktopStreamId = '';
+  let useTabAudio = Boolean(settings.captureTabAudio && tabStreamId);
+  let useDesktopAudio = false;
+
+  if (captureMode === 'screen') {
+    const picked = await chooseDesktopSource(activeTabObj);
+    if (!picked.desktopStreamId) {
+      // User clicked Cancel in Chrome's screen picker — abort silently without error
+      return { ...state, cancelled: true };
+    }
+    desktopStreamId = picked.desktopStreamId;
+    // Use meeting tab audio when on Chrome Meet/Zoom/Teams (zero echo); else use desktop system audio
+    if (!useTabAudio && settings.captureTabAudio && picked.canRequestAudioTrack) {
+      useDesktopAudio = true;
+    }
+  }
+
+  await ensureOffscreenDocument();
 
   const meeting = {
     title: titleOverride || activeInfo.title || formatDefaultMeetingTitle(),
     platform: activeInfo.detected?.platform || 'meet',
-    platformLabel: activeInfo.detected?.label || 'Browser Tab',
+    platformLabel: activeInfo.detected?.label || (captureMode === 'screen' ? 'Screen & Meeting' : 'Browser Tab'),
     meetingUrl: activeInfo.url,
     organizer: auth.user?.name || auth.user?.email || 'You',
     isAudioOnly: !settings.captureVideo || settings.videoResolution === 'audio',
@@ -303,11 +382,15 @@ async function startRecording({ tabId, titleOverride } = {}) {
     target: 'offscreen',
     type: 'OFFSCREEN_START',
     payload: {
-      streamId,
+      captureMode,
+      tabStreamId,
+      desktopStreamId,
+      useTabAudio,
+      useDesktopAudio,
       captureVideo: settings.captureVideo,
-      captureTabAudio: settings.captureTabAudio,
       captureMic: settings.captureMic,
       meetingMicSync: settings.meetingMicSync !== false,
+      aiNoiseSuppression: settings.aiNoiseSuppression !== false,
       micDeviceId: settings.micDeviceId || '',
       initialMeetingMicMuted: Boolean(initialMic?.detected && initialMic?.muted),
       initialMeetingMicDetected: Boolean(initialMic?.detected),
@@ -335,6 +418,7 @@ async function startRecording({ tabId, titleOverride } = {}) {
     bucket: offscreenRes.data.bucket,
     key: offscreenRes.data.key,
     mode: offscreenRes.data.mode,
+    captureMode,
     partsSynced: 0,
     uploading: false,
     totalBytesUploaded: 0,
@@ -344,9 +428,9 @@ async function startRecording({ tabId, titleOverride } = {}) {
     micBars: new Array(24).fill(0.08),
     micActive: Boolean(offscreenRes.data.micActive),
     tabAudioActive: Boolean(offscreenRes.data.tabAudioActive),
+    rnnoiseActive: Boolean(offscreenRes.data.rnnoiseActive),
     meetingMicMuted: Boolean(offscreenRes.data.meetingMicMuted),
     meetingMicDetected: Boolean(offscreenRes.data.meetingMicDetected),
-    micGateOpen: false,
     markers: [],
     micWarning: offscreenRes.data.micWarning || null,
     lastError: null,
@@ -473,10 +557,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (typeof msg.payload.meetingMicDetected === 'boolean') {
         state.meetingMicDetected = msg.payload.meetingMicDetected;
       }
-      if (typeof msg.payload.micGateOpen === 'boolean') {
-        state.micGateOpen = msg.payload.micGateOpen;
+      if (typeof msg.payload.rnnoiseActive === 'boolean') {
+        state.rnnoiseActive = msg.payload.rnnoiseActive;
       }
       broadcastState();
+    } else if (msg.type === 'CAPTURE_TRACK_ENDED') {
+      if (state.status === 'recording' || state.status === 'paused') {
+        stopRecording().catch(() => {});
+      }
     } else if (msg.type === 'RECORDING_ERROR') {
       state.lastError = msg.payload.message;
       broadcastState();

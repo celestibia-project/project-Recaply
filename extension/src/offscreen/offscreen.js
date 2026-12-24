@@ -1,11 +1,7 @@
 import { S3MultipartUploader } from '../lib/s3-uploader.js';
 
 let activeSession = null;
-
-// Voice-activity noise gate thresholds (time-domain RMS on 0..1 scale)
-const GATE_OPEN_RMS = 0.018;   // ~ -35 dBFS: opens cleanly on human speech
-const GATE_CLOSE_RMS = 0.011;  // hysteresis floor to prevent chatter
-const GATE_HOLD_MS = 450;      // keep gate open smoothly between words
+let cachedRnnoiseWasm = null;
 
 function pickMimeType(videoEnabled) {
   const candidates = videoEnabled
@@ -18,14 +14,14 @@ function pickMimeType(videoEnabled) {
   return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
 }
 
-function getVideoConstraints(resolution, streamId) {
+function getVideoConstraints(sourceType, resolution, streamId) {
   const dims =
     resolution === '720p'
       ? { maxWidth: 1280, maxHeight: 720 }
       : { maxWidth: 1920, maxHeight: 1080 };
   return {
     mandatory: {
-      chromeMediaSource: 'tab',
+      chromeMediaSource: sourceType,
       chromeMediaSourceId: streamId,
       maxWidth: dims.maxWidth,
       maxHeight: dims.maxHeight,
@@ -38,13 +34,25 @@ function sendToBackground(type, payload = {}) {
   chrome.runtime.sendMessage({ target: 'background', type, payload }).catch(() => {});
 }
 
-function computeRms(timeDomainBytes) {
-  let sumSq = 0;
-  for (let i = 0; i < timeDomainBytes.length; i++) {
-    const centered = (timeDomainBytes[i] - 128) / 128;
-    sumSq += centered * centered;
-  }
-  return Math.sqrt(sumSq / timeDomainBytes.length);
+async function getRnnoiseWasmBinary() {
+  if (cachedRnnoiseWasm) return cachedRnnoiseWasm;
+  const res = await fetch(chrome.runtime.getURL('src/offscreen/vendor/rnnoise.wasm'));
+  if (!res.ok) throw new Error('Failed to load RNNoise WASM');
+  cachedRnnoiseWasm = await res.arrayBuffer();
+  return cachedRnnoiseWasm;
+}
+
+async function createRnnoiseNode(audioCtx) {
+  const wasmBuf = await getRnnoiseWasmBinary();
+  await audioCtx.audioWorklet.addModule(chrome.runtime.getURL('src/offscreen/rnnoise-worklet.js'));
+  // Slice buffer so each AudioWorklet instance gets its own transferable copy
+  const node = new AudioWorkletNode(audioCtx, 'recaply-rnnoise-processor', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [1],
+    processorOptions: { wasmBinary: wasmBuf.slice(0) },
+  });
+  return node;
 }
 
 function applyMeetingMicState(muted, detected = true) {
@@ -52,13 +60,11 @@ function applyMeetingMicState(muted, detected = true) {
   activeSession.meetingMicMuted = Boolean(muted);
   activeSession.meetingMicDetected = Boolean(detected);
 
-  if (activeSession.micGateGain && activeSession.audioCtx) {
+  if (activeSession.micMuteGain && activeSession.audioCtx) {
     const now = activeSession.audioCtx.currentTime;
-    if (activeSession.meetingMicSync && activeSession.meetingMicMuted) {
-      activeSession.micGateOpen = false;
-      activeSession.micGateGain.gain.cancelScheduledValues(now);
-      activeSession.micGateGain.gain.setTargetAtTime(0, now, 0.015);
-    }
+    const shouldMute = Boolean(activeSession.meetingMicSync && activeSession.meetingMicMuted);
+    activeSession.micMuteGain.gain.cancelScheduledValues(now);
+    activeSession.micMuteGain.gain.setTargetAtTime(shouldMute ? 0 : 1.0, now, 0.015);
   }
 }
 
@@ -68,11 +74,15 @@ async function startCapture(config) {
   }
 
   const {
-    streamId,
+    captureMode = 'tab',
+    tabStreamId = '',
+    desktopStreamId = '',
+    useTabAudio = true,
+    useDesktopAudio = false,
     captureVideo = true,
-    captureTabAudio = true,
     captureMic = true,
     meetingMicSync = true,
+    aiNoiseSuppression = true,
     micDeviceId = '',
     initialMeetingMicMuted = false,
     initialMeetingMicDetected = false,
@@ -85,28 +95,63 @@ async function startCapture(config) {
   } = config;
 
   const isAudioOnly = !captureVideo || videoResolution === 'audio';
+  let tabStream = null;
+  let desktopStream = null;
 
-  // 1. Capture active meeting tab video + ALL digital tab audio (remote team voices + shared audio)
-  const tabStream = await navigator.mediaDevices.getUserMedia({
-    audio: captureTabAudio
-      ? {
-          mandatory: {
-            chromeMediaSource: 'tab',
-            chromeMediaSourceId: streamId,
+  // 1. Acquire video + digital meeting audio depending on capture mode
+  if (captureMode === 'screen' && desktopStreamId) {
+    // Full Screen / Shared Window mode: captures screen shares, slides, code, and meeting windows
+    desktopStream = await navigator.mediaDevices.getUserMedia({
+      video: !isAudioOnly ? getVideoConstraints('desktop', videoResolution, desktopStreamId) : false,
+      audio: useDesktopAudio
+        ? {
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: desktopStreamId,
+            },
+          }
+        : false,
+    });
+
+    // Also pull 100% digital meeting audio from Google Meet / Zoom / Teams tab when available
+    if (useTabAudio && tabStreamId) {
+      try {
+        tabStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            mandatory: {
+              chromeMediaSource: 'tab',
+              chromeMediaSourceId: tabStreamId,
+            },
           },
-        }
-      : false,
-    video: !isAudioOnly ? getVideoConstraints(videoResolution, streamId) : false,
-  });
+          video: false,
+        });
+      } catch {
+        tabStream = null;
+      }
+    }
+  } else {
+    // Meeting Tab mode: single-click capture of active Chrome meeting tab video + digital audio
+    tabStream = await navigator.mediaDevices.getUserMedia({
+      audio: useTabAudio && tabStreamId
+        ? {
+            mandatory: {
+              chromeMediaSource: 'tab',
+              chromeMediaSourceId: tabStreamId,
+            },
+          }
+        : false,
+      video: !isAudioOnly && tabStreamId ? getVideoConstraints('tab', videoResolution, tabStreamId) : false,
+    });
+  }
 
-  // 2. Capture user's microphone cleanly (NO autoGainControl so room noise is never boosted)
+  // 2. Capture user's microphone cleanly (autoGainControl ON so voice never drops; RNNoise strips room noise!)
   let micStream = null;
   let micWarning = null;
   if (captureMic) {
     const audioConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: false,
+      autoGainControl: true,
       channelCount: 1,
     };
     if (micDeviceId) {
@@ -118,14 +163,13 @@ async function startCapture(config) {
         video: false,
       });
     } catch {
-      // If a previously saved headset device is unplugged, gracefully retry default mic once
       if (micDeviceId) {
         try {
           micStream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
-              autoGainControl: false,
+              autoGainControl: true,
               channelCount: 1,
             },
             video: false,
@@ -139,7 +183,7 @@ async function startCapture(config) {
     }
   }
 
-  // 3. Create AudioContext and force resume (MV3 offscreen contexts start suspended)
+  // 3. Create 48kHz AudioContext (exact sample rate for RNNoise WASM + Opus) and force resume
   const audioCtx = new AudioContext({ sampleRate: 48000 });
   if (audioCtx.state === 'suspended') {
     await audioCtx.resume().catch(() => {});
@@ -151,93 +195,119 @@ async function startCapture(config) {
   tabAnalyser.fftSize = 128;
   tabAnalyser.smoothingTimeConstant = 0.7;
 
-  const micPreAnalyser = audioCtx.createAnalyser();
-  micPreAnalyser.fftSize = 256;
-  micPreAnalyser.smoothingTimeConstant = 0.5;
-
   const micPostAnalyser = audioCtx.createAnalyser();
   micPostAnalyser.fftSize = 128;
   micPostAnalyser.smoothingTimeConstant = 0.7;
 
-  // 4. Official Chrome MV3 tabCapture routing:
-  //    tabStream -> tabSource -> tabGain -> audioCtx.destination (user hears call normally)
-  //                                     -> mixDestination        (recorded digitally with zero room noise)
-  const tabAudioTracks = tabStream.getAudioTracks();
+  // 4. Digital Meeting Audio routing (tab audio OR system audio from desktopCapture)
+  const tabAudioTracks = tabStream ? tabStream.getAudioTracks() : [];
+  const desktopAudioTracks = desktopStream ? desktopStream.getAudioTracks() : [];
   const hasTabAudio = tabAudioTracks.length > 0;
+  const hasDesktopAudio = !hasTabAudio && desktopAudioTracks.length > 0;
+  const hasMeetingAudio = hasTabAudio || hasDesktopAudio;
+
   if (hasTabAudio) {
-    for (const track of tabAudioTracks) {
-      track.enabled = true;
-    }
+    for (const track of tabAudioTracks) track.enabled = true;
     const tabSource = audioCtx.createMediaStreamSource(tabStream);
     const tabGain = audioCtx.createGain();
     tabGain.gain.value = 1.0;
 
     tabSource.connect(tabGain);
     tabGain.connect(tabAnalyser);
+    // chrome.tabCapture mutes the tab natively, so play back cleanly to user's headphones/speakers
     tabGain.connect(audioCtx.destination);
     tabGain.connect(mixDestination);
+  } else if (hasDesktopAudio) {
+    for (const track of desktopAudioTracks) track.enabled = true;
+    const desktopAudioStream = new MediaStream(desktopAudioTracks);
+    const sysSource = audioCtx.createMediaStreamSource(desktopAudioStream);
+    const sysGain = audioCtx.createGain();
+    sysGain.gain.value = 1.0;
+
+    sysSource.connect(sysGain);
+    sysGain.connect(tabAnalyser);
+    // Do NOT route desktop system audio back to audioCtx.destination (already playing in speakers -> avoids echo!)
+    sysGain.connect(mixDestination);
   }
 
-  // 5. Meeting-Synced + Voice-Gated Microphone routing:
-  //    micStream -> highPass(100Hz) -> micPreAnalyser -> micGateGain -> micPostAnalyser -> mixDestination
-  //    (NEVER routed to audioCtx.destination so zero self-echo)
+  // 5. Microphone routing with RNNoise Neural Denoiser + Guaranteed Meeting Mute Sync
+  //    micStream -> highPass(90Hz) -> rnnoiseNode (ML speech denoiser) -> micMuteGain -> micPostAnalyser -> mixDestination
   const micAudioTracks = micStream ? micStream.getAudioTracks() : [];
   const hasMicAudio = micAudioTracks.length > 0;
-  let micGateGain = null;
+  let micMuteGain = null;
+  let rnnoiseNode = null;
+  let rnnoiseActive = false;
 
   if (hasMicAudio) {
-    for (const track of micAudioTracks) {
-      track.enabled = true;
-    }
+    for (const track of micAudioTracks) track.enabled = true;
     const micSource = audioCtx.createMediaStreamSource(micStream);
 
-    // Strip low-frequency AC/fan/desk rumble (< 100 Hz)
     const highPass = audioCtx.createBiquadFilter();
     highPass.type = 'highpass';
-    highPass.frequency.value = 100;
+    highPass.frequency.value = 90;
     highPass.Q.value = 0.707;
 
-    micGateGain = audioCtx.createGain();
-    // Start closed (0) so ambient room noise never bleeds in before speech or while muted in call
-    micGateGain.gain.value = 0;
+    micMuteGain = audioCtx.createGain();
+    const startMuted = Boolean(meetingMicSync && initialMeetingMicMuted);
+    micMuteGain.gain.value = startMuted ? 0 : 1.0;
 
     micSource.connect(highPass);
-    highPass.connect(micPreAnalyser);
-    micPreAnalyser.connect(micGateGain);
-    micGateGain.connect(micPostAnalyser);
-    micGateGain.connect(mixDestination);
+
+    if (aiNoiseSuppression && audioCtx.audioWorklet) {
+      try {
+        rnnoiseNode = await createRnnoiseNode(audioCtx);
+        highPass.connect(rnnoiseNode);
+        rnnoiseNode.connect(micMuteGain);
+        rnnoiseActive = true;
+      } catch {
+        // Graceful fallback if AudioWorklet/WASM fails
+        rnnoiseNode = null;
+        highPass.connect(micMuteGain);
+      }
+    } else {
+      highPass.connect(micMuteGain);
+    }
+
+    micMuteGain.connect(micPostAnalyser);
+    // NEVER connect mic to audioCtx.destination (zero self-echo)
+    micMuteGain.connect(mixDestination);
   }
 
   if (audioCtx.state !== 'running') {
     await audioCtx.resume().catch(() => {});
   }
 
-  // 6. Assemble final MediaStream for MediaRecorder
+  // 6. Assemble final MediaStream tracks (Desktop video when in Screen mode, else Tab video)
   const tracks = [];
-  if (!isAudioOnly) {
-    for (const vt of tabStream.getVideoTracks()) {
-      tracks.push(vt);
-    }
+  const videoTracks = !isAudioOnly
+    ? (desktopStream ? desktopStream.getVideoTracks() : tabStream ? tabStream.getVideoTracks() : [])
+    : [];
+  for (const vt of videoTracks) {
+    tracks.push(vt);
+    // If user clicks Chrome's native "Stop sharing" bar, cleanly save & finish recording
+    vt.addEventListener('ended', () => {
+      if (activeSession) {
+        sendToBackground('CAPTURE_TRACK_ENDED');
+      }
+    });
   }
 
-  if (hasTabAudio || hasMicAudio) {
+  if (hasMeetingAudio || hasMicAudio) {
     if (audioCtx.state === 'running') {
       for (const at of mixDestination.stream.getAudioTracks()) {
         tracks.push(at);
       }
     } else if (hasTabAudio) {
-      for (const at of tabAudioTracks) {
-        tracks.push(at);
-      }
+      for (const at of tabAudioTracks) tracks.push(at);
+    } else if (hasDesktopAudio) {
+      for (const at of desktopAudioTracks) tracks.push(at);
     } else if (hasMicAudio) {
-      for (const at of micAudioTracks) {
-        tracks.push(at);
-      }
+      for (const at of micAudioTracks) tracks.push(at);
     }
   }
 
   const combinedStream = new MediaStream(tracks);
-  const mimeType = pickMimeType(!isAudioOnly);
+  const mimeType = pickMimeType(!isAudioOnly && videoTracks.length > 0);
 
   const uploader = new S3MultipartUploader({
     apiBaseUrl,
@@ -271,42 +341,7 @@ async function startCapture(config) {
     sendToBackground('RECORDING_ERROR', { message: evt.error?.message || 'MediaRecorder error' });
   };
 
-  // 7. Fast 40ms Voice-Activity Noise Gate loop (enforces meeting mute + blocks room noise)
-  const micTimeDomain = new Uint8Array(micPreAnalyser.fftSize);
-  let lastVoiceAt = 0;
-
-  const gateTimer = hasMicAudio
-    ? setInterval(() => {
-        if (!activeSession || !activeSession.micGateGain) return;
-        const nowMs = Date.now();
-        const nowCtx = audioCtx.currentTime;
-
-        // Hard mute whenever muted in Google Meet / Zoom / Teams
-        if (activeSession.meetingMicSync && activeSession.meetingMicMuted) {
-          if (activeSession.micGateOpen) {
-            activeSession.micGateOpen = false;
-            activeSession.micGateGain.gain.setTargetAtTime(0, nowCtx, 0.015);
-          }
-          return;
-        }
-
-        micPreAnalyser.getByteTimeDomainData(micTimeDomain);
-        const rms = computeRms(micTimeDomain);
-
-        if (rms >= GATE_OPEN_RMS) {
-          lastVoiceAt = nowMs;
-          if (!activeSession.micGateOpen) {
-            activeSession.micGateOpen = true;
-            activeSession.micGateGain.gain.setTargetAtTime(1.0, nowCtx, 0.012);
-          }
-        } else if (activeSession.micGateOpen && rms < GATE_CLOSE_RMS && nowMs - lastVoiceAt > GATE_HOLD_MS) {
-          activeSession.micGateOpen = false;
-          activeSession.micGateGain.gain.setTargetAtTime(0, nowCtx, 0.045);
-        }
-      }, 40)
-    : null;
-
-  // 8. Real-time dual-channel telemetry (200ms) — reads post-gate mic so meter reflects true recorded audio
+  // 7. Truthful live dual-channel audio telemetry (200ms)
   const tabBins = new Uint8Array(tabAnalyser.frequencyBinCount);
   const micBins = new Uint8Array(micPostAnalyser.frequencyBinCount);
 
@@ -323,7 +358,7 @@ async function startCapture(config) {
     let energySum = 0;
 
     for (let i = 0; i < 24; i++) {
-      const tVal = hasTabAudio ? (tabBins[i] || 0) / 255 : 0;
+      const tVal = hasMeetingAudio ? (tabBins[i] || 0) / 255 : 0;
       const mVal = hasMicAudio ? (micBins[i] || 0) / 255 : 0;
       tabBars.push(Number(tVal.toFixed(2)));
       micBars.push(Number(mVal.toFixed(2)));
@@ -338,7 +373,7 @@ async function startCapture(config) {
       db,
       meetingMicMuted: activeSession.meetingMicMuted,
       meetingMicDetected: activeSession.meetingMicDetected,
-      micGateOpen: activeSession.micGateOpen,
+      rnnoiseActive: activeSession.rnnoiseActive,
     });
   }, 200);
 
@@ -348,19 +383,21 @@ async function startCapture(config) {
     recorder,
     uploader,
     tabStream,
+    desktopStream,
     micStream,
     audioCtx,
-    micGateGain,
-    gateTimer,
+    micMuteGain,
+    rnnoiseNode,
+    rnnoiseActive,
     telemetryTimer,
     meeting,
+    captureMode,
     startedAt: Date.now(),
     micActive: hasMicAudio,
-    tabAudioActive: hasTabAudio,
+    tabAudioActive: hasMeetingAudio,
     meetingMicSync: Boolean(meetingMicSync),
     meetingMicMuted: Boolean(initialMeetingMicMuted),
     meetingMicDetected: Boolean(initialMeetingMicDetected),
-    micGateOpen: false,
   };
 
   return {
@@ -368,8 +405,10 @@ async function startCapture(config) {
     bucket: uploader.bucket,
     key: uploader.key,
     mode: uploader.mode,
+    captureMode,
     micActive: hasMicAudio,
-    tabAudioActive: hasTabAudio,
+    tabAudioActive: hasMeetingAudio,
+    rnnoiseActive,
     meetingMicMuted: activeSession.meetingMicMuted,
     meetingMicDetected: activeSession.meetingMicDetected,
     audioContextState: audioCtx.state,
@@ -394,7 +433,6 @@ async function stopCapture(finalMetadata = {}) {
   if (!session) return null;
   activeSession = null;
 
-  if (session.gateTimer) clearInterval(session.gateTimer);
   clearInterval(session.telemetryTimer);
 
   await new Promise((resolve) => {
@@ -403,7 +441,21 @@ async function stopCapture(finalMetadata = {}) {
     session.recorder.stop();
   });
 
-  for (const t of session.tabStream.getTracks()) t.stop();
+  if (session.rnnoiseNode) {
+    try {
+      session.rnnoiseNode.port.postMessage({ type: 'DESTROY' });
+      session.rnnoiseNode.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+
+  if (session.desktopStream) {
+    for (const t of session.desktopStream.getTracks()) t.stop();
+  }
+  if (session.tabStream) {
+    for (const t of session.tabStream.getTracks()) t.stop();
+  }
   if (session.micStream) {
     for (const t of session.micStream.getTracks()) t.stop();
   }

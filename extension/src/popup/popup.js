@@ -171,13 +171,20 @@ function renderState() {
     if (!state.micActive) {
       audioDbEl.textContent = `Meeting audio only · ${state.audioDb} dB`;
     } else if (state.meetingMicMuted) {
-      audioDbEl.textContent = `Team live · Mic muted in call`;
+      audioDbEl.textContent = `Team live · Mic Muted (Synced)`;
     } else {
-      audioDbEl.textContent = `Team + Voice-gated mic · ${state.audioDb} dB`;
+      const tag = state.rnnoiseActive ? 'AI Clean Mic' : 'Mic Live';
+      audioDbEl.textContent = `Team + ${tag} · ${state.audioDb} dB`;
     }
   } else {
-    audioDbEl.textContent = state.status === 'paused' ? 'Capture paused' : 'Meeting-synced ready';
+    audioDbEl.textContent = state.status === 'paused' ? 'Capture paused' : 'AI Clean Audio ready';
   }
+
+  const activeMode = state.status !== 'idle' ? (state.captureMode || settings.captureMode || 'screen') : (settings.captureMode || 'screen');
+  document.querySelectorAll('.mode-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === activeMode);
+    btn.disabled = state.status !== 'idle';
+  });
 
   const cloudDot = document.getElementById('cloud-dot');
   const cloudStatus = document.getElementById('cloud-status');
@@ -186,13 +193,31 @@ function renderState() {
     cloudStatus.textContent = 'Saving your recording to Recaply...';
   } else if (state.status === 'recording' || state.status === 'paused') {
     cloudDot.className = state.uploading ? 'cloud-dot syncing' : 'cloud-dot';
-    cloudStatus.textContent = 'Recording safely to your workspace';
+    cloudStatus.textContent =
+      state.captureMode === 'screen'
+        ? 'Capturing full screen + meeting audio to Recaply'
+        : 'Capturing meeting tab + clean audio to Recaply';
   } else {
     cloudDot.className = 'cloud-dot';
-    cloudStatus.textContent = 'Saves directly to recaply.celestibia.com (7-day retention)';
+    cloudStatus.textContent =
+      (settings.captureMode || 'screen') === 'screen'
+        ? 'Captures shared screen, slides & digital meeting audio'
+        : '1-click capture of active Meet, Zoom Web, or Teams tab';
   }
 
-  document.querySelectorAll('.source-card').forEach((card) => {
+  document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    if (!currentData || currentData.state.status !== 'idle') return;
+    const captureMode = btn.dataset.mode;
+    const res = await send('SAVE_SETTINGS', { settings: { captureMode } });
+    if (res.ok) {
+      currentData.settings = res.settings;
+      renderState();
+    }
+  });
+});
+
+document.querySelectorAll('.source-card').forEach((card) => {
     card.classList.toggle('active', Boolean(settings[card.dataset.source]));
   });
   const micSubEl = document.getElementById('mic-source-sub');
@@ -201,9 +226,9 @@ function renderState() {
       micSubEl.textContent = 'Tab audio only';
     } else if (settings.micDeviceLabel) {
       const shortName = settings.micDeviceLabel.replace(/\s*\(.*?\)\s*/g, '').trim().slice(0, 16);
-      micSubEl.textContent = shortName || 'Meeting-synced';
+      micSubEl.textContent = shortName || 'AI Noise Filter';
     } else {
-      micSubEl.textContent = 'Meeting-synced';
+      micSubEl.textContent = 'AI Noise Filter';
     }
   }
 
@@ -278,6 +303,18 @@ document.getElementById('btn-download-update').addEventListener('click', async (
   await send('DISMISS_UPDATE', { version: ver });
   document.getElementById('update-banner').classList.add('hidden');
   chrome.tabs.create({ url });
+});
+
+document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    if (!currentData || currentData.state.status !== 'idle') return;
+    const captureMode = btn.dataset.mode;
+    const res = await send('SAVE_SETTINGS', { settings: { captureMode } });
+    if (res.ok) {
+      currentData.settings = res.settings;
+      renderState();
+    }
+  });
 });
 
 document.querySelectorAll('.source-card').forEach((card) => {
