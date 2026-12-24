@@ -21,6 +21,9 @@ let state = {
   micBars: new Array(24).fill(0.05),
   micActive: false,
   tabAudioActive: false,
+  meetingMicMuted: false,
+  meetingMicDetected: false,
+  micGateOpen: false,
   markers: [],
   micWarning: null,
   lastError: null,
@@ -282,6 +285,11 @@ async function startRecording({ tabId, titleOverride } = {}) {
   const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId });
   await ensureOffscreenDocument();
 
+  // Query current meeting mute state from Google Meet / Zoom / Teams before starting capture
+  const initialMic = await chrome.tabs
+    .sendMessage(targetTabId, { type: 'QUERY_MEETING_MIC_STATE' })
+    .catch(() => ({ detected: false, muted: false }));
+
   const meeting = {
     title: titleOverride || activeInfo.title || formatDefaultMeetingTitle(),
     platform: activeInfo.detected?.platform || 'meet',
@@ -299,6 +307,10 @@ async function startRecording({ tabId, titleOverride } = {}) {
       captureVideo: settings.captureVideo,
       captureTabAudio: settings.captureTabAudio,
       captureMic: settings.captureMic,
+      meetingMicSync: settings.meetingMicSync !== false,
+      micDeviceId: settings.micDeviceId || '',
+      initialMeetingMicMuted: Boolean(initialMic?.detected && initialMic?.muted),
+      initialMeetingMicDetected: Boolean(initialMic?.detected),
       videoResolution: settings.videoResolution,
       apiBaseUrl: settings.apiBaseUrl,
       authToken: auth.token,
@@ -332,6 +344,9 @@ async function startRecording({ tabId, titleOverride } = {}) {
     micBars: new Array(24).fill(0.08),
     micActive: Boolean(offscreenRes.data.micActive),
     tabAudioActive: Boolean(offscreenRes.data.tabAudioActive),
+    meetingMicMuted: Boolean(offscreenRes.data.meetingMicMuted),
+    meetingMicDetected: Boolean(offscreenRes.data.meetingMicDetected),
+    micGateOpen: false,
     markers: [],
     micWarning: offscreenRes.data.micWarning || null,
     lastError: null,
@@ -452,6 +467,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       state.tabBars = msg.payload.tabBars || msg.payload.bars;
       state.micBars = msg.payload.micBars || msg.payload.bars;
       state.audioDb = msg.payload.db;
+      if (typeof msg.payload.meetingMicMuted === 'boolean') {
+        state.meetingMicMuted = msg.payload.meetingMicMuted;
+      }
+      if (typeof msg.payload.meetingMicDetected === 'boolean') {
+        state.meetingMicDetected = msg.payload.meetingMicDetected;
+      }
+      if (typeof msg.payload.micGateOpen === 'boolean') {
+        state.micGateOpen = msg.payload.micGateOpen;
+      }
       broadcastState();
     } else if (msg.type === 'RECORDING_ERROR') {
       state.lastError = msg.payload.message;
@@ -473,6 +497,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case 'LOGOUT_FROM_WEB': {
           await saveAuthSession('', null);
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'MEETING_MIC_STATE': {
+          if (state.status !== 'idle' && sender.tab?.id && sender.tab.id === state.tabId) {
+            state.meetingMicDetected = Boolean(msg.detected);
+            state.meetingMicMuted = Boolean(msg.detected && msg.muted);
+            chrome.runtime
+              .sendMessage({
+                target: 'offscreen',
+                type: 'OFFSCREEN_MEETING_MIC_STATE',
+                payload: { muted: state.meetingMicMuted, detected: state.meetingMicDetected },
+              })
+              .catch(() => {});
+            broadcastState();
+          }
           sendResponse({ ok: true });
           break;
         }

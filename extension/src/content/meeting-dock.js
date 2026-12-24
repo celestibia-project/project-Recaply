@@ -48,6 +48,99 @@
   let latestState = { status: 'idle' };
   let dockBehavior = 'prompt';
 
+  // --- Meeting Mute State Detection (Google Meet, Zoom Web, Microsoft Teams) ---
+  function detectMeetingMicState() {
+    const hostName = window.location.hostname.toLowerCase();
+
+    // 1. Google Meet
+    if (hostName === 'meet.google.com') {
+      const mutedToggleButtons = document.querySelectorAll('button[data-is-muted], [role="button"][data-is-muted]');
+      for (const el of mutedToggleButtons) {
+        const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
+        // Exclude camera/video toggles that also carry data-is-muted
+        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting)\b/.test(label)) continue;
+        const dataMuted = el.getAttribute('data-is-muted');
+        if (dataMuted === 'true') return { detected: true, muted: true };
+        if (dataMuted === 'false') return { detected: true, muted: false };
+      }
+      const fallbackButtons = document.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+      for (const el of fallbackButtons) {
+        const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-tooltip') || ''}`.toLowerCase();
+        if (!/\b(microphone|mic)\b/.test(label) || /\b(camera|video|setting|select|test)\b/.test(label)) continue;
+        if (/\b(turn on|unmute)\b/.test(label)) return { detected: true, muted: true };
+        if (/\b(turn off|mute)\b/.test(label)) return { detected: true, muted: false };
+      }
+      return { detected: false, muted: false };
+    }
+
+    // 2. Zoom Web Client
+    if (hostName.endsWith('zoom.us')) {
+      const candidates = document.querySelectorAll(
+        'button[aria-label*="mute" i], button[aria-label*="audio" i], .join-audio-container button'
+      );
+      for (const el of candidates) {
+        const label = `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`.trim().toLowerCase();
+        if (!label || /\b(video|camera|speaker|all)\b/.test(label)) continue;
+        if (/\b(unmute|join audio)\b/.test(label)) return { detected: true, muted: true };
+        if (/\bmute\b/.test(label)) return { detected: true, muted: false };
+      }
+      return { detected: false, muted: false };
+    }
+
+    // 3. Microsoft Teams Web
+    if (hostName === 'teams.microsoft.com' || hostName === 'teams.live.com') {
+      const btn =
+        document.querySelector('#microphone-button') ||
+        document.querySelector('button[data-tid="toggle-mute"]') ||
+        document.querySelector('button[aria-label*="Mute" i], button[aria-label*="Unmute" i]');
+      if (btn) {
+        const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`.toLowerCase();
+        const stateAttr = (btn.getAttribute('data-state') || '').toLowerCase();
+        if (stateAttr === 'muted' || /\bunmute\b/.test(label)) return { detected: true, muted: true };
+        if (stateAttr === 'unmuted' || /\bmute\b/.test(label)) return { detected: true, muted: false };
+      }
+      return { detected: false, muted: false };
+    }
+
+    return { detected: false, muted: false };
+  }
+
+  let lastReportedKey = '';
+  let syncDebounce = null;
+
+  function reportMeetingMicState(force = false) {
+    const info = detectMeetingMicState();
+    const key = `${info.detected}:${info.muted}`;
+    if (!force && key === lastReportedKey) return info;
+    lastReportedKey = key;
+    chrome.runtime.sendMessage({
+      type: 'MEETING_MIC_STATE',
+      detected: info.detected,
+      muted: info.muted,
+    }).catch(() => {});
+    return info;
+  }
+
+  function scheduleMicCheck() {
+    clearTimeout(syncDebounce);
+    syncDebounce = setTimeout(() => reportMeetingMicState(false), 80);
+  }
+
+  const observer = new MutationObserver(scheduleMicCheck);
+  if (document.body) {
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-is-muted', 'aria-label', 'aria-pressed', 'aria-checked', 'data-state', 'title'],
+    });
+  }
+  setInterval(() => {
+    if (latestState.status === 'recording' || latestState.status === 'paused') {
+      reportMeetingMicState(false);
+    }
+  }, 1000);
+
   function showTip(text) {
     tipText = text;
     render();
@@ -91,11 +184,20 @@
     });
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'STATE_UPDATED' && msg.state) {
       latestState = msg.state;
       render();
+      if (latestState.status === 'recording') {
+        reportMeetingMicState(true);
+      }
+      return false;
     }
+    if (msg?.type === 'QUERY_MEETING_MIC_STATE') {
+      sendResponse(detectMeetingMicState());
+      return false;
+    }
+    return false;
   });
 
   chrome.runtime.sendMessage({ type: 'GET_FULL_STATE' }, (res) => {
@@ -103,6 +205,7 @@
       latestState = res.state || latestState;
       dockBehavior = res.settings?.dockBehavior || 'prompt';
       render();
+      reportMeetingMicState(true);
     }
   });
 })();

@@ -65,12 +65,11 @@ function animateWaveformLoop() {
       let desiredMic;
 
       if (isRecording) {
-        const liveT = Math.max(0.12, targetTab[i] || 0);
-        const liveM = Math.max(0.12, targetMic[i] || 0);
-        // Add subtle micro-ripple so live active capture always feels responsive
-        const ripple = 0.08 * Math.abs(Math.sin(animPhase * 2.2 + i * 0.45));
-        desiredTab = Math.min(1, liveT + ripple);
-        desiredMic = Math.min(1, liveM + ripple * 0.9);
+        // Show 100% truthful live audio signal — no fake ripple hiding silence!
+        const liveT = targetTab[i] || 0;
+        const liveM = st?.meetingMicMuted ? 0 : (targetMic[i] || 0);
+        desiredTab = Math.min(1, Math.max(0.08, liveT * 1.35));
+        desiredMic = Math.min(1, Math.max(0.08, liveM * 1.35));
       } else if (isPaused) {
         desiredTab = 0.14;
         desiredMic = 0.14;
@@ -92,7 +91,11 @@ function animateWaveformLoop() {
       ctx.roundRect(x, 18 - tabH, barW, tabH, 2);
       ctx.fill();
 
-      ctx.fillStyle = isRecording ? '#10B981' : isPaused ? '#FCD34D' : '#6EE7B7';
+      ctx.fillStyle = isRecording
+        ? (st?.meetingMicMuted ? '#CBD5E1' : '#10B981')
+        : isPaused
+          ? '#FCD34D'
+          : '#6EE7B7';
       ctx.beginPath();
       ctx.roundRect(x, 22, barW, micH, 2);
       ctx.fill();
@@ -121,6 +124,7 @@ function renderState() {
   document.getElementById('view-login').classList.toggle('hidden', loggedIn);
   document.getElementById('view-recorder').classList.toggle('hidden', !loggedIn);
   document.getElementById('status-pill').classList.toggle('hidden', !loggedIn);
+  document.getElementById('btn-mic-picker').classList.toggle('hidden', !loggedIn);
   document.getElementById('btn-logout').classList.toggle('hidden', !loggedIn);
   // Security/UX: Never show "Open Your Recordings" while signed out!
   document.getElementById('btn-open-web').classList.toggle('hidden', !loggedIn);
@@ -164,9 +168,15 @@ function renderState() {
   document.getElementById('timer-display').textContent = formatDuration(state.elapsedSeconds);
   const audioDbEl = document.getElementById('audio-db');
   if (state.status === 'recording') {
-    audioDbEl.textContent = `${state.micActive ? 'Team + Mic live' : 'Team audio live'} · ${state.audioDb} dB`;
+    if (!state.micActive) {
+      audioDbEl.textContent = `Meeting audio only · ${state.audioDb} dB`;
+    } else if (state.meetingMicMuted) {
+      audioDbEl.textContent = `Team live · Mic muted in call`;
+    } else {
+      audioDbEl.textContent = `Team + Voice-gated mic · ${state.audioDb} dB`;
+    }
   } else {
-    audioDbEl.textContent = state.status === 'paused' ? 'Capture paused' : 'Ready to capture';
+    audioDbEl.textContent = state.status === 'paused' ? 'Capture paused' : 'Meeting-synced ready';
   }
 
   const cloudDot = document.getElementById('cloud-dot');
@@ -185,6 +195,17 @@ function renderState() {
   document.querySelectorAll('.source-card').forEach((card) => {
     card.classList.toggle('active', Boolean(settings[card.dataset.source]));
   });
+  const micSubEl = document.getElementById('mic-source-sub');
+  if (micSubEl) {
+    if (!settings.captureMic) {
+      micSubEl.textContent = 'Tab audio only';
+    } else if (settings.micDeviceLabel) {
+      const shortName = settings.micDeviceLabel.replace(/\s*\(.*?\)\s*/g, '').trim().slice(0, 16);
+      micSubEl.textContent = shortName || 'Meeting-synced';
+    } else {
+      micSubEl.textContent = 'Meeting-synced';
+    }
+  }
 
   const isBusy = state.status !== 'idle';
   document.getElementById('actions-idle').classList.toggle('hidden', isBusy);
@@ -250,6 +271,7 @@ document.getElementById('btn-open-web').addEventListener('click', () =>
   send('OPEN_WEB_APP', { path: '/' })
 );
 document.getElementById('btn-nudge-mic').addEventListener('click', () => send('OPEN_MIC_SETTINGS'));
+document.getElementById('btn-mic-picker').addEventListener('click', () => send('OPEN_MIC_SETTINGS'));
 document.getElementById('btn-download-update').addEventListener('click', async () => {
   const ver = currentData?.updateInfo?.latestVersion;
   const url = currentData?.updateInfo?.downloadUrl || 'https://recaply.celestibia.com/v1/extension/download/recaply-extension.zip';

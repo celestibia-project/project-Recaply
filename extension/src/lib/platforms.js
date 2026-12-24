@@ -7,6 +7,9 @@ export const DEFAULT_SETTINGS = {
   captureVideo: true,
   captureTabAudio: true,
   captureMic: true,
+  meetingMicSync: true,
+  micDeviceId: '',
+  micDeviceLabel: '',
 };
 
 export const PLATFORM_META = {

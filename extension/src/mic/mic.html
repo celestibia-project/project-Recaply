@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Recaply — Microphone Setup</title>
+  <title>Recaply — Meeting Microphone Setup</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -21,28 +21,59 @@
     }
     .card {
       width: 100%;
-      max-width: 440px;
+      max-width: 460px;
       background: #FFFFFF;
       border: 1px solid #E5E7EB;
       border-radius: 20px;
-      padding: 32px;
+      padding: 30px;
       text-align: center;
       box-shadow: 0 16px 40px -12px rgba(15, 23, 42, 0.12);
     }
-    .logo { width: 48px; height: 48px; border-radius: 12px; margin-bottom: 16px; }
+    .logo { width: 48px; height: 48px; border-radius: 12px; margin-bottom: 14px; }
     h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-    p { font-size: 13.5px; color: #64748B; margin-top: 8px; line-height: 1.55; }
+    p { font-size: 13px; color: #64748B; margin-top: 8px; line-height: 1.55; }
     .status {
-      margin: 20px 0;
-      padding: 12px 14px;
+      margin: 18px 0 14px;
+      padding: 11px 14px;
       border-radius: 12px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       background: #F1F5F9;
       color: #475569;
     }
     .status.ok { background: #ECFDF5; color: #047857; }
     .status.err { background: #FFF1F2; color: #BE123C; }
+    .picker-box {
+      text-align: left;
+      background: #F8FAFC;
+      border: 1px solid #E5E7EB;
+      border-radius: 12px;
+      padding: 13px 14px;
+      margin-bottom: 16px;
+    }
+    .picker-box.hidden { display: none; }
+    .picker-label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 6px;
+    }
+    .picker-select {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 9px;
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #0F172A;
+      font-size: 13px;
+    }
+    .picker-hint {
+      font-size: 11.5px;
+      color: #64748B;
+      margin-top: 8px;
+      line-height: 1.45;
+    }
     .actions { display: flex; flex-direction: column; gap: 10px; }
     .btn {
       cursor: pointer;
@@ -66,9 +97,16 @@
 <body>
   <div class="card">
     <img src="../../icons/icon-128.png" alt="Recaply" class="logo" />
-    <h1>Enable Microphone Access</h1>
-    <p>Allow Recaply to mix your voice with all teammates' meeting audio (works over headphones and built-in speakers).</p>
+    <h1>Meeting Microphone Setup</h1>
+    <p>Recaply records your mic <strong>only when you are unmuted</strong> in Google Meet, Zoom, or Teams, with a built-in noise gate that blocks surrounding room sounds.</p>
     <div id="status" class="status">Checking microphone permission...</div>
+
+    <div id="picker-box" class="picker-box hidden">
+      <label for="mic-select" class="picker-label">Preferred Meeting Headset / Microphone</label>
+      <select id="mic-select" class="picker-select"></select>
+      <div class="picker-hint">Choose the exact headset microphone you use for calls so Recaply never picks up your laptop’s room microphone.</div>
+    </div>
+
     <div class="actions">
       <button id="btn-allow" class="btn btn-primary">Allow Microphone</button>
       <a href="https://recaply.celestibia.com" class="btn btn-soft">Open Recaply Workspace →</a>
