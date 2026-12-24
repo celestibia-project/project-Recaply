@@ -574,7 +574,33 @@ function renderReportTab(rec, video) {
           </div>
           <button id="btn-gen-ai" class="btn btn-primary">Generate AI Meeting Report</button>
         </div>
+        ${
+          utterances.length
+            ? `<div class="report-section">
+                 <div class="report-h" style="margin-bottom:8px;">Saved Transcript (${utterances.length} segments)</div>
+                 <div class="transcript-list">
+                   ${utterances
+                     .map(
+                       (u) => `<button type="button" class="transcript-row" data-seek-ms="${Number(u.startMs) || 0}">
+                         <div class="transcript-row-head">
+                           <span class="transcript-speaker mono">${esc(u.start)} — ${esc(resolveSpeaker(u.speaker))}</span>
+                           <span class="transcript-end mono">${esc(u.end)}</span>
+                         </div>
+                         <div class="transcript-text">${esc(u.text)}</div>
+                       </button>`
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : ''
+        }
       </div>`;
+    box.querySelectorAll('[data-seek-ms]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        video.currentTime = (Number(btn.dataset.seekMs) || 0) / 1000;
+        video.play().catch(() => {});
+      });
+    });
     document.getElementById('btn-gen-ai')?.addEventListener('click', async () => {
       try {
         const res = await api('/v1/recordings/ai/regenerate', {
@@ -928,7 +954,7 @@ async function loadAdmin() {
     document.getElementById('ai-api-key').placeholder = aiCfg.hasApiKey
       ? `Saved (${aiCfg.maskedKey}) — leave blank to keep`
       : 'Enter your AssemblyAI API key';
-    document.getElementById('ai-model').value = aiCfg.model || 'claude-haiku-4-5-20251001';
+    document.getElementById('ai-model').value = aiCfg.model || 'gemma-4-31b';
     document.getElementById('ai-auto-transcribe').checked = aiCfg.autoTranscribe !== false;
     document.getElementById('ai-auto-email').checked = aiCfg.autoEmailReport !== false;
     const aiChip = document.getElementById('ai-status-chip');

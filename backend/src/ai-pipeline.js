@@ -2,10 +2,9 @@ import fs from 'node:fs';
 
 const ASSEMBLY_API_BASE = 'https://api.assemblyai.com/v2';
 const ASSEMBLY_LLM_URL = 'https://llm-gateway.assemblyai.com/v1/chat/completions';
-const DEFAULT_LLM_MODEL = 'claude-haiku-4-5-20251001';
+const DEFAULT_LLM_MODEL = 'gemma-4-31b';
 const FALLBACK_LLM_MODELS = [
-  'claude-haiku-4-5-20251001',
-  'gemini-2.5-flash',
+  'gemma-4-31b',
   'qwen3.5-4b-32k-fast',
 ];
 
@@ -310,29 +309,39 @@ Detected Speakers: ${uniqueSpeakers.join(', ')}
 Transcript:
 ${transcriptBlock}`;
 
-    const models = [cfg.model, ...FALLBACK_LLM_MODELS.filter((m) => m !== cfg.model)].slice(0, 3);
+    const models = [...new Set([cfg.model, ...FALLBACK_LLM_MODELS].filter(Boolean))];
+    let data = null;
+    let lastError = 'LLM Gateway request failed';
 
-    const res = await fetchImpl(ASSEMBLY_LLM_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: cfg.apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: models[0],
-        models,
-        temperature: 0.2,
-        max_tokens: 1400,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+    for (const model of models) {
+      const res = await fetchImpl(ASSEMBLY_LLM_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: cfg.apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          max_tokens: 1400,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.choices?.[0]?.message?.content) {
+        data = json;
+        break;
+      }
+      const errDetail =
+        json?.metadata?.errors?.[0] || json?.error?.message || json?.error || json?.message || `HTTP ${res.status}`;
+      lastError = `LLM Gateway (${model}): ${errDetail}`;
+    }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error?.message || data.error || `LLM Gateway failed (HTTP ${res.status})`);
+    if (!data) {
+      throw new Error(lastError);
     }
 
     const content = data?.choices?.[0]?.message?.content || '';
@@ -416,7 +425,7 @@ ${transcriptBlock}`;
     return results;
   }
 
-  async function processRecordingByKey(key, baseUrl = publicBaseUrl, { sendEmail = null } = {}) {
+  async function processRecordingByKey(key, baseUrl = publicBaseUrl, { sendEmail = null, forceRetranscribe = false } = {}) {
     const cfg = getConfig();
     if (!cfg.apiKey) return { skipped: true, reason: 'AssemblyAI API key not configured' };
     if (activeJobs.has(key)) return { skipped: true, reason: 'AI job already running' };
@@ -426,20 +435,39 @@ ${transcriptBlock}`;
 
     activeJobs.add(key);
     try {
-      db.prepare(`UPDATE recordings SET ai_status = 'transcribing', ai_error = '' WHERE object_key = ?`).run(key);
+      let existingUtterances = [];
+      try {
+        existingUtterances = JSON.parse(row.transcript_json || '[]');
+      } catch {
+        existingUtterances = [];
+      }
 
-      const audioUrl = await resolveAudioUrlForAssembly(key, cfg.apiKey);
-      const tr = await transcribeWithAssembly(audioUrl, cfg.apiKey);
+      let tr;
+      let durationSeconds = row.duration_seconds || 0;
 
-      const durationSeconds =
-        row.duration_seconds > 0 ? row.duration_seconds : Math.round(tr.audioDuration || 0);
+      // Reuse already-saved AssemblyAI transcript when retrying summary (saves credits & finishes in ~3s!)
+      if (!forceRetranscribe && row.transcript && existingUtterances.length > 0) {
+        db.prepare(`UPDATE recordings SET ai_status = 'summarizing', ai_error = '' WHERE object_key = ?`).run(key);
+        tr = {
+          transcriptId: row.ai_transcript_id || '',
+          text: row.transcript,
+          utterances: existingUtterances,
+          audioDuration: durationSeconds,
+        };
+      } else {
+        db.prepare(`UPDATE recordings SET ai_status = 'transcribing', ai_error = '' WHERE object_key = ?`).run(key);
+        const audioUrl = await resolveAudioUrlForAssembly(key, cfg.apiKey);
+        tr = await transcribeWithAssembly(audioUrl, cfg.apiKey);
+        durationSeconds =
+          row.duration_seconds > 0 ? row.duration_seconds : Math.round(tr.audioDuration || 0);
 
-      db.prepare(
-        `UPDATE recordings
-         SET ai_status = 'summarizing', ai_transcript_id = ?, transcript = ?, transcript_json = ?,
-             duration_seconds = CASE WHEN duration_seconds = 0 THEN ? ELSE duration_seconds END
-         WHERE object_key = ?`
-      ).run(tr.transcriptId, tr.text, JSON.stringify(tr.utterances), durationSeconds, key);
+        db.prepare(
+          `UPDATE recordings
+           SET ai_status = 'summarizing', ai_transcript_id = ?, transcript = ?, transcript_json = ?,
+               duration_seconds = CASE WHEN duration_seconds = 0 THEN ? ELSE duration_seconds END
+           WHERE object_key = ?`
+        ).run(tr.transcriptId, tr.text, JSON.stringify(tr.utterances), durationSeconds, key);
+      }
 
       const report = await generateReportWithGateway({
         title: row.title,
