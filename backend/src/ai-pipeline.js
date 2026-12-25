@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { encryptSecret, decryptSecret } from './auth.js';
+import { selectCalendarRecipients } from './calendar.js';
 
 const ASSEMBLY_API_BASE = 'https://api.assemblyai.com/v2';
 const ASSEMBLY_LLM_URL = 'https://llm-gateway.assemblyai.com/v1/chat/completions';
@@ -562,9 +563,36 @@ ${transcriptBlock}`;
       .all(row.object_key)
       .map((s) => s.email);
 
+    let calendarRecipients = [];
+    try {
+      const calAttendees = JSON.parse(row.calendar_attendees_json || '[]');
+      if (Array.isArray(calAttendees) && calAttendees.length > 0) {
+        const calToken = db
+          .prepare(`SELECT auto_email_policy FROM user_calendar_tokens WHERE user_id = ?`)
+          .get(row.owner_id);
+        let calCfg = {};
+        try {
+          const cfgRow = db.prepare(`SELECT value FROM app_settings WHERE key = 'google_calendar'`).get();
+          if (cfgRow?.value) calCfg = JSON.parse(cfgRow.value);
+        } catch {
+          calCfg = {};
+        }
+        const policy = calToken?.auto_email_policy || calCfg.defaultEmailPolicy || 'internal';
+        const internalDomain = calCfg.internalDomain || row.owner_email?.split('@')[1] || 'celestibia.com';
+        calendarRecipients = selectCalendarRecipients({
+          attendees: calAttendees,
+          ownerEmail: row.owner_email,
+          policy,
+          internalDomain,
+        });
+      }
+    } catch {
+      calendarRecipients = [];
+    }
+
     const recipients = recipientsOverride
       ? [...new Set(recipientsOverride.map((e) => String(e || '').trim().toLowerCase()).filter((e) => e.includes('@')))]
-      : [...new Set([row.owner_email, ...shares].filter((e) => e && e.includes('@')))];
+      : [...new Set([row.owner_email, ...shares, ...calendarRecipients].filter((e) => e && e.includes('@')))];
 
     const cleanBase = baseUrl.replace(/\/+$/, '');
     const watchUrl = `${cleanBase}/r/${row.share_token}`;

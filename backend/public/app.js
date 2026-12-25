@@ -17,6 +17,8 @@ const state = {
   editModalUser: null,
   deleteModalUser: null,
   adminUsers: [],
+  calendarStatus: null,
+  upcomingMeetings: [],
   aiPollTimer: null,
 };
 
@@ -217,7 +219,173 @@ function bindRowClicks(container) {
   });
 }
 
+function renderHomeCalendarCard() {
+  const card = document.getElementById('home-calendar-card');
+  if (!card) return;
+  const cal = state.calendarStatus;
+
+  const calIcon = `<div class="calendar-icon-box">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="3" y="4" width="18" height="18" rx="2.5"/><line x1="16" y1="2" x2="16" y2="6"/>
+      <line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+    </svg>
+  </div>`;
+
+  if (!cal || !cal.configured) {
+    const isAdmin = state.user?.role === 'admin';
+    card.innerHTML = `
+      <div class="calendar-head">
+        <div class="calendar-brand">
+          ${calIcon}
+          <div>
+            <div style="font-size:15px;font-weight:700;color:#0F172A;">Google Calendar Sync</div>
+            <div style="font-size:13px;color:#64748B;">Auto-fill meeting titles, pull invitee lists, and automatically email AI reports to attendees.</div>
+          </div>
+        </div>
+        <div class="calendar-controls">
+          ${
+            isAdmin
+              ? `<button id="btn-home-gcal-setup" class="btn btn-primary">Configure in Team &amp; Admin →</button>`
+              : `<span class="status-chip st-muted">Ask your admin to enable</span>`
+          }
+        </div>
+      </div>`;
+    document.getElementById('btn-home-gcal-setup')?.addEventListener('click', () => {
+      setView('admin');
+      setTimeout(() => document.getElementById('admin-gcal-card')?.scrollIntoView({ behavior: 'smooth' }), 120);
+    });
+    return;
+  }
+
+  if (!cal.connected) {
+    card.innerHTML = `
+      <div class="calendar-head">
+        <div class="calendar-brand">
+          ${calIcon}
+          <div>
+            <div style="font-size:15px;font-weight:700;color:#0F172A;">Connect Google Calendar</div>
+            <div style="font-size:13px;color:#64748B;">Read-only sync pulls your real meeting titles, attendee names, and auto-emails AI reports to teammates.</div>
+          </div>
+        </div>
+        <div class="calendar-controls">
+          <button id="btn-connect-gcal" class="btn btn-primary">Connect Google Calendar</button>
+        </div>
+      </div>`;
+    document.getElementById('btn-connect-gcal')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/v1/integrations/google-calendar/connect', { method: 'POST', body: {} });
+        if (res.authUrl) location.href = res.authUrl;
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    return;
+  }
+
+  const events = state.upcomingMeetings || [];
+  const eventsHtml = events.length
+    ? `<div class="upcoming-list">
+        ${events
+          .slice(0, 4)
+          .map((ev) => {
+            const startStr = new Date(ev.start).toLocaleString('en-US', {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            });
+            const attCount = (ev.attendees || []).length;
+            return `<div class="upcoming-row">
+              <div style="min-width:0;">
+                <div class="upcoming-row-title">${esc(ev.title)}</div>
+                <div class="upcoming-row-meta">${esc(startStr)}${attCount ? ` · ${attCount} attendee${attCount === 1 ? '' : 's'}` : ''}</div>
+              </div>
+              ${
+                ev.meetingUrl
+                  ? `<a href="${esc(ev.meetingUrl)}" target="_blank" rel="noopener" class="btn btn-soft" style="padding:6px 12px;font-size:12px;">Join Call</a>`
+                  : `<span class="status-chip st-muted">Scheduled</span>`
+              }
+            </div>`;
+          })
+          .join('')}
+      </div>`
+    : `<div style="margin-top:12px;font-size:13px;color:#64748B;">No upcoming meetings in the next 7 days. Recordings will still auto-match your calendar automatically.</div>`;
+
+  card.innerHTML = `
+    <div class="calendar-head">
+      <div class="calendar-brand">
+        ${calIcon}
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:15px;font-weight:700;color:#0F172A;">Google Calendar</span>
+            <span class="status-chip st-active">Connected · ${esc(cal.googleEmail || state.user.email)}</span>
+          </div>
+          <div style="font-size:12.5px;color:#64748B;margin-top:2px;">Your calls auto-match calendar titles &amp; attendee lists when recordings finish.</div>
+        </div>
+      </div>
+      <div class="calendar-controls">
+        <button id="btn-sync-gcal" class="btn btn-soft" style="padding:6px 12px;font-size:12px;">Sync</button>
+        <button id="btn-disconnect-gcal" class="btn btn-ghost" style="padding:6px 12px;font-size:12px;">Disconnect</button>
+      </div>
+    </div>
+
+    <div class="calendar-prefs-bar">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <label for="user-gcal-policy" style="font-size:12.5px;font-weight:600;color:#334155;">Auto-email AI reports to:</label>
+        <select id="user-gcal-policy" class="input" style="width:auto;padding:6px 10px;font-size:12.5px;">
+          <option value="internal" ${cal.autoEmailPolicy === 'internal' ? 'selected' : ''}>Internal teammates (@${esc(cal.internalDomain || 'celestibia.com')})</option>
+          <option value="all" ${cal.autoEmailPolicy === 'all' ? 'selected' : ''}>All accepted attendees</option>
+          <option value="owner" ${cal.autoEmailPolicy === 'owner' ? 'selected' : ''}>Only me</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:#334155;cursor:pointer;">
+        <input id="user-gcal-share" type="checkbox" ${cal.autoShareAttendees ? 'checked' : ''} style="width:15px;height:15px;accent-color:#1D63ED;" />
+        <span>Auto-share recording with internal teammates</span>
+      </label>
+    </div>
+
+    ${eventsHtml}`;
+
+  document.getElementById('btn-sync-gcal')?.addEventListener('click', async () => {
+    await loadCalendarState();
+    renderHomeCalendarCard();
+    toast('Calendar synced');
+  });
+
+  document.getElementById('btn-disconnect-gcal')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/v1/integrations/google-calendar', { method: 'DELETE' });
+      state.calendarStatus = res.status;
+      state.upcomingMeetings = [];
+      renderHomeCalendarCard();
+      toast('Google Calendar disconnected');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  const savePrefs = async () => {
+    try {
+      const res = await api('/v1/integrations/google-calendar/preferences', {
+        method: 'PATCH',
+        body: {
+          autoEmailPolicy: document.getElementById('user-gcal-policy').value,
+          autoShareAttendees: document.getElementById('user-gcal-share').checked,
+        },
+      });
+      state.calendarStatus = res.status;
+      toast('Calendar sync preferences saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  document.getElementById('user-gcal-policy')?.addEventListener('change', savePrefs);
+  document.getElementById('user-gcal-share')?.addEventListener('change', savePrefs);
+}
+
 function renderHome() {
+  renderHomeCalendarCard();
   const q = (document.getElementById('home-search').value || '').toLowerCase();
   const combined = [...state.recordings, ...state.sharedWithMe].filter(
     (r) => !q || (r.title || '').toLowerCase().includes(q) || (r.organizer || '').toLowerCase().includes(q)
@@ -976,6 +1144,23 @@ async function loadAdmin() {
     aiChip.textContent = aiCfg.configured ? 'AssemblyAI Active' : 'Not configured';
     aiChip.className = `status-chip ${aiCfg.configured ? 'st-active' : 'st-pending_smtp'}`;
 
+    // Populate Google Calendar OAuth form
+    const gcal = data.googleCalendar || {};
+    document.getElementById('gcal-redirect-uri').value =
+      gcal.redirectUri || `${location.origin}/v1/integrations/google-calendar/callback`;
+    document.getElementById('gcal-client-id').value = gcal.clientId || '';
+    document.getElementById('gcal-client-secret').value = '';
+    document.getElementById('gcal-client-secret').placeholder = gcal.hasClientSecret
+      ? `Saved (${gcal.maskedSecret}) — leave blank to keep`
+      : 'Paste Google OAuth Client Secret';
+    document.getElementById('gcal-domain').value = gcal.internalDomain || 'celestibia.com';
+    document.getElementById('gcal-email-policy').value = gcal.defaultEmailPolicy || 'internal';
+    document.getElementById('gcal-auto-match').checked = gcal.autoMatchMeetings !== false;
+    document.getElementById('gcal-auto-share').checked = gcal.autoShareInternal !== false;
+    const gcalChip = document.getElementById('gcal-status-chip');
+    gcalChip.textContent = gcal.configured ? 'Calendar OAuth Ready' : 'Not configured';
+    gcalChip.className = `status-chip ${gcal.configured ? 'st-active' : 'st-pending_smtp'}`;
+
     state.adminUsers = data.users || [];
 
     document.getElementById('admin-users-table').innerHTML = `
@@ -1176,10 +1361,26 @@ function renderSharePeople(rec) {
 }
 
 // ==================== BOOTSTRAP & EVENTS ====================
+async function loadCalendarState() {
+  try {
+    state.calendarStatus = await api('/v1/integrations/google-calendar/status');
+    if (state.calendarStatus?.connected) {
+      const up = await api('/v1/integrations/google-calendar/upcoming').catch(() => ({ events: [] }));
+      state.upcomingMeetings = up.events || [];
+    } else {
+      state.upcomingMeetings = [];
+    }
+  } catch {
+    state.calendarStatus = null;
+    state.upcomingMeetings = [];
+  }
+}
+
 async function loadWorkspace() {
   const [recData, extData] = await Promise.all([
     api('/v1/recordings'),
     fetch('/v1/extension/latest').then((r) => r.json()).catch(() => state.latestExt),
+    loadCalendarState(),
   ]);
   state.recordings = recData.recordings || [];
   state.sharedWithMe = recData.sharedWithMe || [];
@@ -1252,6 +1453,15 @@ async function init() {
     }
 
     setView('home');
+
+    if (params.get('calendar') === 'connected') {
+      history.replaceState({}, '', '/');
+      toast('Google Calendar connected! Upcoming meetings synced.');
+    } else if (params.get('calendar') === 'error') {
+      const reason = params.get('reason') || 'Could not connect Google Calendar';
+      history.replaceState({}, '', '/');
+      toast(`Google Calendar: ${reason}`);
+    }
   } catch {
     logout(false);
   }
@@ -1275,6 +1485,15 @@ window.addEventListener('recaply:extension-login', async (e) => {
     showAppShell();
     await loadWorkspace();
     setView('home');
+
+    if (params.get('calendar') === 'connected') {
+      history.replaceState({}, '', '/');
+      toast('Google Calendar connected! Upcoming meetings synced.');
+    } else if (params.get('calendar') === 'error') {
+      const reason = params.get('reason') || 'Could not connect Google Calendar';
+      history.replaceState({}, '', '/');
+      toast(`Google Calendar: ${reason}`);
+    }
   } catch {
     // invalid token
   }
@@ -1461,6 +1680,33 @@ document.getElementById('btn-test-ai').addEventListener('click', async () => {
   try {
     const res = await api('/v1/admin/ai/test', { method: 'POST', body: {} });
     toast(res.message || 'AssemblyAI connected!');
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+document.getElementById('btn-copy-gcal-redirect').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(document.getElementById('gcal-redirect-uri').value);
+  toast('Redirect URI copied');
+});
+
+document.getElementById('form-gcal').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/v1/admin/google-calendar', {
+      method: 'PUT',
+      body: {
+        clientId: document.getElementById('gcal-client-id').value.trim(),
+        clientSecret: document.getElementById('gcal-client-secret').value.trim(),
+        internalDomain: document.getElementById('gcal-domain').value.trim(),
+        defaultEmailPolicy: document.getElementById('gcal-email-policy').value,
+        autoMatchMeetings: document.getElementById('gcal-auto-match').checked,
+        autoShareInternal: document.getElementById('gcal-auto-share').checked,
+      },
+    });
+    await loadCalendarState();
+    toast('Google Calendar settings saved');
+    loadAdmin();
   } catch (err) {
     toast(err.message);
   }

@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/server.js';
 import { LocalStorageAdapter, buildObjectKey } from '../src/storage.js';
+import { createDb } from '../src/db.js';
+import { createGoogleCalendarService } from '../src/calendar.js';
 import { createAiPipeline } from '../src/ai-pipeline.js';
 
 test('buildObjectKey isolates per-user S3 keys cleanly', () => {
@@ -659,6 +661,198 @@ test('Admin can edit member details (name, email, role, status) and delete membe
     }).then((r) => r.json());
     assert.equal(afterOverview.users.some((u) => u.id === carolJoin.user.id), false);
     assert.equal(afterOverview.stats.totalRecordings, 0);
+  } finally {
+    server.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Google Calendar Sync: encrypted OAuth config, connect/callback, upcoming events, auto-match & auto-share', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recaply-gcal-test-'));
+  const storage = new LocalStorageAdapter({
+    baseDir: path.join(tmpDir, 'store'),
+    bucket: 'recaply-test',
+    retentionDays: 7,
+  });
+  const db = createDb(path.join(tmpDir, 'db', 'recaply.sqlite'));
+  const jwtSecret = 'test-gcal-secret-key-at-least-24-chars-long';
+  const now = Date.now();
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('oauth2.googleapis.com/token')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'ya29.mock-access-token',
+          refresh_token: '1//mock-refresh-token-xyz',
+          expires_in: 3600,
+        }),
+      };
+    }
+    if (u.includes('googleapis.com/oauth2/v2/userinfo')) {
+      return { ok: true, status: 200, json: async () => ({ email: 'admin@celestibia.com' }) };
+    }
+    if (u.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            {
+              id: 'evt-aws-001',
+              status: 'confirmed',
+              summary: 'AWS Migration Kickoff',
+              start: { dateTime: new Date(now - 5 * 60 * 1000).toISOString() },
+              end: { dateTime: new Date(now + 45 * 60 * 1000).toISOString() },
+              hangoutLink: 'https://meet.google.com/abc-defg-hij',
+              organizer: { displayName: 'Recaply Admin', email: 'admin@celestibia.com' },
+              attendees: [
+                { email: 'admin@celestibia.com', displayName: 'Recaply Admin', responseStatus: 'accepted', self: true },
+                { email: 'priya@celestibia.com', displayName: 'Priya Sharma', responseStatus: 'accepted' },
+                { email: 'client@external.io', displayName: 'External Client', responseStatus: 'accepted' },
+                { email: 'declined@celestibia.com', displayName: 'Busy Dev', responseStatus: 'declined' },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+    throw new Error(`Unexpected external fetch: ${u}`);
+  };
+
+  const calendarService = createGoogleCalendarService({
+    db,
+    publicBaseUrl: 'https://recaply.celestibia.com',
+    encryptionSecret: jwtSecret,
+    fetchImpl: mockFetch,
+  });
+
+  const app = createApp({
+    storage,
+    db,
+    calendarService,
+    env: {
+      STORAGE_MODE: 'local',
+      DATA_DIR: path.join(tmpDir, 'db'),
+      ADMIN_EMAIL: 'admin@celestibia.com',
+      ADMIN_PASSWORD: 'AdminPassword123!',
+      JWT_SECRET: jwtSecret,
+    },
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const adminLogin = await fetch(`${base}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@celestibia.com', password: 'AdminPassword123!' }),
+    }).then((r) => r.json());
+
+    // 1. Admin configures Google Calendar OAuth credentials (secret stored encrypted)
+    const saveCfg = await fetch(`${base}/v1/admin/google-calendar`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({
+        clientId: '123456.apps.googleusercontent.com',
+        clientSecret: 'GOCSPX-super-secret-value-999',
+        internalDomain: 'celestibia.com',
+        defaultEmailPolicy: 'internal',
+        autoMatchMeetings: true,
+        autoShareInternal: true,
+      }),
+    }).then((r) => r.json());
+    assert.equal(saveCfg.ok, true);
+    assert.equal(saveCfg.googleCalendar.configured, true);
+
+    const rawSetting = db.prepare(`SELECT value FROM app_settings WHERE key = 'google_calendar'`).get();
+    assert.ok(!rawSetting.value.includes('GOCSPX-super-secret-value-999'), 'Client secret must be encrypted at rest');
+    assert.ok(rawSetting.value.includes('enc:v1:'));
+
+    // 2. Start OAuth flow & simulate callback
+    const conn = await fetch(`${base}/v1/integrations/google-calendar/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    assert.ok(conn.authUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth'));
+    const stateParam = new URL(conn.authUrl).searchParams.get('state');
+
+    const cbRes = await fetch(
+      `${base}/v1/integrations/google-calendar/callback?code=mock-auth-code&state=${encodeURIComponent(stateParam)}`,
+      { redirect: 'manual' }
+    );
+    assert.equal(cbRes.status, 302);
+    assert.equal(cbRes.headers.get('location'), '/?calendar=connected');
+
+    const rawTok = db.prepare(`SELECT refresh_token FROM user_calendar_tokens WHERE user_id = ?`).get(adminLogin.user.id);
+    assert.ok(rawTok.refresh_token.startsWith('enc:v1:'), 'Refresh token must be encrypted at rest');
+
+    // 3. Upcoming meetings endpoint works
+    const upcoming = await fetch(`${base}/v1/integrations/google-calendar/upcoming`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    assert.equal(upcoming.connected, true);
+    assert.equal(upcoming.events.length, 1);
+    assert.equal(upcoming.events[0].title, 'AWS Migration Kickoff');
+
+    // 4. Completing a recording auto-matches Calendar title, attendees & internal share
+    const initRes = await fetch(`${base}/v1/s3/multipart/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ platform: 'meet', title: 'Meeting Dec 25, 11:00 PM' }),
+    }).then((r) => r.json());
+    const partUrlRes = await fetch(`${base}/v1/s3/multipart/part-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ key: initRes.key, uploadId: initRes.uploadId, partNumber: 1 }),
+    }).then((r) => r.json());
+    const putRes = await fetch(partUrlRes.url, { method: 'PUT', body: Buffer.from('mock-webm-data') });
+    const etag = putRes.headers.get('ETag');
+
+    const done = await fetch(`${base}/v1/s3/multipart/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({
+        key: initRes.key,
+        uploadId: initRes.uploadId,
+        parts: [{ PartNumber: 1, ETag: etag }],
+        metadata: {
+          title: 'Meeting Dec 25, 11:00 PM',
+          url: 'https://meet.google.com/abc-defg-hij',
+          durationSeconds: 180,
+          startedAt: new Date(now - 3 * 60 * 1000).toISOString(),
+        },
+      }),
+    }).then((r) => r.json());
+
+    assert.equal(done.ok, true);
+    assert.equal(done.recording.title, 'AWS Migration Kickoff', 'Generic title should be replaced by Calendar event title');
+    assert.equal(done.recording.calendarEventId, 'evt-aws-001');
+    assert.equal(done.recording.calendarAttendees.length, 3, 'Declined guest must be excluded');
+    assert.ok(done.recording.sharedWith.some((s) => s.email === 'priya@celestibia.com'), 'Internal teammate auto-shared');
+    assert.ok(!done.recording.sharedWith.some((s) => s.email === 'client@external.io'), 'External client not auto-shared');
+
+    // 5. Preferences update & disconnect
+    const pref = await fetch(`${base}/v1/integrations/google-calendar/preferences`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ autoEmailPolicy: 'all', autoShareAttendees: false }),
+    }).then((r) => r.json());
+    assert.equal(pref.status.autoEmailPolicy, 'all');
+    assert.equal(pref.status.autoShareAttendees, false);
+
+    const disc = await fetch(`${base}/v1/integrations/google-calendar`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    assert.equal(disc.status.connected, false);
   } finally {
     server.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

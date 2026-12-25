@@ -18,6 +18,7 @@ import {
 } from './auth.js';
 import { createMailer } from './mailer.js';
 import { createAiPipeline } from './ai-pipeline.js';
+import { createGoogleCalendarService, isGenericRecordingTitle } from './calendar.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -57,7 +58,7 @@ function createRateLimiter({ windowMs, max, keyFn }) {
   };
 }
 
-export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env = process.env } = {}) {
+export function createApp({ storage, db, mailer, aiPipeline, calendarService, extensionDir, env = process.env } = {}) {
   const store = storage || createStorageFromEnv(env);
   const dataDir = env.DATA_DIR || path.resolve(process.cwd(), 'data');
   const database = db || createDb(path.join(dataDir, 'recaply.sqlite'));
@@ -72,6 +73,9 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
   const publicBaseUrl = (env.APP_BASE_URL || 'https://recaply.celestibia.com').replace(/\/+$/, '');
   const mail = mailer || createMailer({ db: database, env, encryptionSecret: jwtSecret });
   const ai = aiPipeline || createAiPipeline({ db: database, store, mail, env, publicBaseUrl, encryptionSecret: jwtSecret });
+  const gcal =
+    calendarService ||
+    createGoogleCalendarService({ db: database, env, publicBaseUrl, encryptionSecret: jwtSecret });
   const inviteExpiryHours = Math.max(1, Number(env.INVITE_EXPIRY_HOURS || 48));
   const resetExpiryMinutes = Math.max(5, Number(env.RESET_EXPIRY_MINUTES || 60));
 
@@ -260,6 +264,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
       extensionVersion: readExtensionVersion(extDir),
       smtpConfigured: mail.configured,
       aiConfigured: ai.configured,
+      googleCalendarConfigured: gcal.configured,
       timestamp: new Date().toISOString(),
     });
   });
@@ -457,6 +462,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
       },
       smtp: mail.getPublicConfig(),
       ai: ai.getPublicConfig(),
+      googleCalendar: gcal.getPublicConfig(getBaseUrl(_req)),
       emailLogs,
     });
   });
@@ -540,6 +546,72 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     const result = await ai.testConnection();
     if (!result.ok) return res.status(400).json(result);
     return res.json(result);
+  });
+
+  // ==================== GOOGLE CALENDAR SYNC (ADMIN CONFIG + USER OAUTH) ====================
+  app.get('/v1/admin/google-calendar', requireAuth, requireAdmin, (req, res) => {
+    res.json({ googleCalendar: gcal.getPublicConfig(getBaseUrl(req)) });
+  });
+
+  app.put('/v1/admin/google-calendar', requireAuth, requireAdmin, (req, res) => {
+    const updated = gcal.saveConfig(req.body || {}, getBaseUrl(req));
+    res.json({ ok: true, googleCalendar: updated });
+  });
+
+  app.get('/v1/integrations/google-calendar/status', requireAuth, (req, res) => {
+    res.json(gcal.getUserStatus(req.user.id));
+  });
+
+  app.post('/v1/integrations/google-calendar/connect', requireAuth, (req, res) => {
+    try {
+      const authUrl = gcal.buildAuthUrl({ userId: req.user.id, baseUrl: getBaseUrl(req) });
+      res.json({ ok: true, authUrl });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/v1/integrations/google-calendar/callback', async (req, res) => {
+    const { code, state, error } = req.query || {};
+    if (error) {
+      return res.redirect(`/?calendar=error&reason=${encodeURIComponent(String(error))}`);
+    }
+    if (!code || !state) {
+      return res.redirect('/?calendar=error&reason=missing_oauth_params');
+    }
+    try {
+      await gcal.handleOAuthCallback({
+        code: String(code),
+        state: String(state),
+        baseUrl: getBaseUrl(req),
+      });
+      return res.redirect('/?calendar=connected');
+    } catch (err) {
+      return res.redirect(`/?calendar=error&reason=${encodeURIComponent(err.message || 'oauth_failed')}`);
+    }
+  });
+
+  app.patch('/v1/integrations/google-calendar/preferences', requireAuth, (req, res) => {
+    try {
+      const status = gcal.updateUserPreferences(req.user.id, req.body || {});
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/v1/integrations/google-calendar', requireAuth, (req, res) => {
+    const status = gcal.disconnectUser(req.user.id);
+    res.json({ ok: true, status });
+  });
+
+  app.get('/v1/integrations/google-calendar/upcoming', requireAuth, async (req, res) => {
+    try {
+      const result = await gcal.getUpcomingEvents(req.user.id, 8);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ connected: true, events: [], error: err.message });
+    }
   });
 
   app.post('/v1/admin/invite', requireAuth, requireAdmin, async (req, res) => {
@@ -793,15 +865,51 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
         ? [...new Set(metadata.participants.map((p) => String(p || '').trim()).filter((p) => p.length >= 2 && p.length <= 80))].slice(0, 30)
         : [];
       const recTimeZone = String(metadata.timeZone || env.APP_TIMEZONE || 'Asia/Kolkata').slice(0, 64);
+      const meetingUrl = String(metadata.url || metadata.meetingUrl || '').slice(0, 500);
+      let finalTitle = String(metadata.title || 'Meeting Recording').trim();
+      let calendarEventId = '';
+      let calendarAttendees = [];
+      let autoShareList = [];
+
+      // Automatically enrich recording with matched Google Calendar event (title + attendees)
+      try {
+        const match = await gcal.matchRecordingToCalendarEvent({
+          userId: req.user.id,
+          meetingUrl,
+          startedAt: metadata.startedAt || null,
+          completedAt: now,
+        });
+        if (match?.event) {
+          calendarEventId = String(match.event.id || '');
+          calendarAttendees = Array.isArray(match.event.attendees) ? match.event.attendees : [];
+          if (match.event.title && isGenericRecordingTitle(finalTitle)) {
+            finalTitle = match.event.title;
+          }
+          for (const a of calendarAttendees) {
+            if (a.name && !cleanParticipants.includes(a.name) && cleanParticipants.length < 30) {
+              cleanParticipants.push(a.name);
+            }
+          }
+          if (match.autoShareAttendees && match.internalDomain) {
+            const suffix = `@${match.internalDomain.toLowerCase()}`;
+            autoShareList = calendarAttendees
+              .map((a) => String(a.email || '').trim().toLowerCase())
+              .filter((e) => e && e.endsWith(suffix) && e !== req.user.email.toLowerCase());
+          }
+        }
+      } catch (calErr) {
+        console.warn(`[Recaply Calendar] Non-fatal match error for ${key}: ${calErr.message}`);
+      }
 
       database
         .prepare(
           `INSERT INTO recordings (
             id, object_key, bucket, owner_id, owner_email, owner_name,
             title, platform, platform_label, duration_seconds, duration_formatted,
-            size_bytes, parts_count, is_audio_only, markers_json, participants_json, time_zone,
+            size_bytes, parts_count, is_audio_only, markers_json, participants_json,
+            meeting_url, calendar_event_id, calendar_attendees_json, time_zone,
             share_token, retention_days, created_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           recId,
@@ -810,7 +918,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
           req.user.id,
           req.user.email,
           req.user.name,
-          metadata.title || 'Meeting Recording',
+          finalTitle,
           metadata.platform || 'meet',
           metadata.platformLabel || 'Google Meet',
           Number(metadata.durationSeconds) || 0,
@@ -820,12 +928,25 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
           metadata.isAudioOnly ? 1 : 0,
           JSON.stringify(Array.isArray(metadata.markers) ? metadata.markers : []),
           JSON.stringify(cleanParticipants),
+          meetingUrl,
+          calendarEventId,
+          JSON.stringify(calendarAttendees),
           recTimeZone,
           shareToken,
           store.retentionDays || 7,
           now,
           expiresAt
         );
+
+      if (autoShareList.length > 0) {
+        const shareIns = database.prepare(
+          `INSERT OR IGNORE INTO recording_shares (recording_key, email, role, shared_by, created_at)
+           VALUES (?, ?, 'viewer', ?, ?)`
+        );
+        for (const email of [...new Set(autoShareList)]) {
+          shareIns.run(key, email, 'Google Calendar Sync', now);
+        }
+      }
 
       const row = database.prepare(`SELECT * FROM recordings WHERE object_key = ?`).get(key);
 
@@ -839,7 +960,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
         });
       }
 
-      res.json({ ok: true, recording: serializeRecording(row, []) });
+      res.json({ ok: true, recording: serializeRecording(row, getSharesForKey(key)) });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -1185,6 +1306,7 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
   app.locals.runMaintenance = runMaintenance;
   app.locals.db = database;
   app.locals.ai = ai;
+  app.locals.gcal = gcal;
 
   // ==================== SERVE HOSTED OPTION 1 WEB APP ====================
   if (fs.existsSync(PUBLIC_DIR)) {

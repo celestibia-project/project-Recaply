@@ -297,6 +297,9 @@
               </div>
             </div>
 
+            <!-- Google Calendar Sync & Upcoming Meetings Card -->
+            <div id="home-calendar-card" class="surface-card calendar-card" style="margin-bottom:24px;"></div>
+
             <div class="section-bar">
               <div>
                 <h2 class="section-title">Recent Recordings</h2>
@@ -485,6 +488,68 @@
                 <div class="smtp-actions">
                   <button type="submit" class="btn btn-primary">Save AI Settings</button>
                   <button type="button" id="btn-test-ai" class="btn btn-soft">Test AssemblyAI Connection</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Google Calendar Sync (OAuth 2.0) Settings -->
+            <div id="admin-gcal-card" class="surface-card" style="margin-bottom:22px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+                <div>
+                  <h2 class="section-title">Google Calendar Sync (OAuth 2.0)</h2>
+                  <p class="page-sub">Auto-match recordings to Google Calendar events to pull real titles, attendee names, and auto-email AI Meeting Reports.</p>
+                </div>
+                <span id="gcal-status-chip" class="status-chip st-pending_smtp">Not configured</span>
+              </div>
+
+              <div class="gcal-setup-box">
+                <div style="font-size:12.5px;font-weight:600;color:#1E293B;margin-bottom:6px;">
+                  Authorized Redirect URI (paste this into Google Cloud Console → OAuth 2.0 Web Client)
+                </div>
+                <div class="invite-link-row">
+                  <input id="gcal-redirect-uri" type="text" class="input mono" readonly value="https://recaply.celestibia.com/v1/integrations/google-calendar/callback" />
+                  <button type="button" id="btn-copy-gcal-redirect" class="btn btn-soft">Copy URI</button>
+                </div>
+                <div style="font-size:12px;color:#64748B;margin-top:6px;">
+                  Enable <strong>Google Calendar API</strong> → set OAuth Consent Screen to <strong>Internal</strong> (no Google review wait for Google Workspace) → add read-only scope <code>calendar.readonly</code>.
+                </div>
+              </div>
+
+              <form id="form-gcal" class="smtp-grid" style="margin-top:14px;">
+                <div class="field">
+                  <label for="gcal-client-id">Google OAuth Client ID</label>
+                  <input id="gcal-client-id" type="text" class="input mono" placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com" />
+                </div>
+                <div class="field">
+                  <label for="gcal-client-secret">Google OAuth Client Secret</label>
+                  <input id="gcal-client-secret" type="password" class="input" placeholder="Leave blank to keep saved secret" />
+                </div>
+                <div class="field">
+                  <label for="gcal-domain">Internal Workspace Domain</label>
+                  <input id="gcal-domain" type="text" class="input" placeholder="celestibia.com" />
+                </div>
+                <div class="field">
+                  <label for="gcal-email-policy">Default Auto-Email Policy for Calendar Meetings</label>
+                  <select id="gcal-email-policy" class="input">
+                    <option value="internal">Internal teammates only (@domain — Recommended)</option>
+                    <option value="all">All accepted calendar attendees (includes external)</option>
+                    <option value="owner">Recording owner only (pull title &amp; names only)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;">
+                    <input id="gcal-auto-match" type="checkbox" checked style="width:16px;height:16px;accent-color:#1D63ED;" />
+                    <span>Auto-match recordings to Google Calendar events</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;">
+                    <input id="gcal-auto-share" type="checkbox" checked style="width:16px;height:16px;accent-color:#1D63ED;" />
+                    <span>Auto-share recording with internal attendees in Recaply</span>
+                  </label>
+                </div>
+                <div class="smtp-actions">
+                  <button type="submit" class="btn btn-primary">Save Google Calendar Settings</button>
                 </div>
               </form>
             </div>

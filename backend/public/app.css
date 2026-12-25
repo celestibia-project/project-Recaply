@@ -791,6 +791,35 @@ td { padding: 12px; border-bottom: 1px solid var(--border-subtle); vertical-alig
 .ai-pill-tag { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: #ECFDF5; color: #047857; }
 .ai-pill-tag.running { background: var(--primary-soft); color: var(--primary-text); }
 
+/* Google Calendar Sync Card & Upcoming Meetings */
+.gcal-setup-box {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+}
+.calendar-card { padding: 20px 22px; }
+.calendar-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.calendar-brand { display: flex; align-items: center; gap: 12px; }
+.calendar-icon-box {
+  width: 40px; height: 40px; border-radius: 11px;
+  background: #EFF6FF; color: #1D63ED;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.calendar-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.calendar-prefs-bar {
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-subtle);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.upcoming-list { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.upcoming-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px 14px; border-radius: 12px;
+  background: var(--surface-soft); border: 1px solid var(--border-subtle);
+}
+.upcoming-row-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.upcoming-row-meta { font-size: 12px; color: var(--ink-muted); margin-top: 2px; }
+
 @media print {
   body { background: #FFFFFF; }
   .sidebar, .app-topbar, .app-footer, .player-header, .custom-player, .detail-tabs,

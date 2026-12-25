@@ -92,6 +92,20 @@ export function createDb(dbPath) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_calendar_tokens (
+      user_id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL DEFAULT 'google',
+      google_email TEXT,
+      access_token TEXT,
+      refresh_token TEXT NOT NULL,
+      token_expires_at TEXT,
+      auto_share_attendees INTEGER NOT NULL DEFAULT 1,
+      auto_email_policy TEXT NOT NULL DEFAULT 'internal',
+      connected_at TEXT NOT NULL,
+      last_synced_at TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_recordings_owner ON recordings(owner_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_recordings_expires ON recordings(expires_at);
     CREATE INDEX IF NOT EXISTS idx_shares_email ON recording_shares(email);
@@ -114,6 +128,9 @@ export function createDb(dbPath) {
   if (!recCols.has('ai_completed_at')) db.exec(`ALTER TABLE recordings ADD COLUMN ai_completed_at TEXT;`);
   if (!recCols.has('participants_json')) db.exec(`ALTER TABLE recordings ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]';`);
   if (!recCols.has('time_zone')) db.exec(`ALTER TABLE recordings ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'Asia/Kolkata';`);
+  if (!recCols.has('meeting_url')) db.exec(`ALTER TABLE recordings ADD COLUMN meeting_url TEXT NOT NULL DEFAULT '';`);
+  if (!recCols.has('calendar_event_id')) db.exec(`ALTER TABLE recordings ADD COLUMN calendar_event_id TEXT NOT NULL DEFAULT '';`);
+  if (!recCols.has('calendar_attendees_json')) db.exec(`ALTER TABLE recordings ADD COLUMN calendar_attendees_json TEXT NOT NULL DEFAULT '[]';`);
 
   return db;
 }
@@ -145,6 +162,9 @@ export function serializeRecording(row, shares = []) {
     aiReport: safeParse(row.ai_report_json, null),
     speakerMap: safeParse(row.speaker_map_json, {}),
     callParticipants: safeParse(row.participants_json, []),
+    calendarEventId: row.calendar_event_id || '',
+    calendarAttendees: safeParse(row.calendar_attendees_json, []),
+    meetingUrl: row.meeting_url || '',
     timeZone: row.time_zone || 'Asia/Kolkata',
     aiCompletedAt: row.ai_completed_at || null,
     shareToken: row.share_token,
