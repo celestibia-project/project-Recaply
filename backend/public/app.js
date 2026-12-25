@@ -1252,6 +1252,20 @@ document.getElementById('form-login').addEventListener('submit', async (e) => {
 });
 
 document.getElementById('btn-show-forgot').addEventListener('click', () => showAuthMode('forgot'));
+
+function bindPasswordVisibility(btnId, inputId) {
+  const btn = document.getElementById(btnId);
+  const inp = document.getElementById(inputId);
+  if (!btn || !inp) return;
+  btn.addEventListener('click', () => {
+    const showing = inp.type === 'text';
+    inp.type = showing ? 'password' : 'text';
+    btn.textContent = showing ? 'Show' : 'Hide';
+    btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+  });
+}
+bindPasswordVisibility('btn-toggle-login-pw', 'login-password');
+bindPasswordVisibility('btn-toggle-token-pw', 'token-password');
 document.getElementById('btn-back-login').addEventListener('click', () => {
   history.replaceState({}, '', '/');
   showAuthMode('login');
