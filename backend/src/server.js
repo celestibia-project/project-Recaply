@@ -594,24 +594,135 @@ export function createApp({ storage, db, mailer, aiPipeline, extensionDir, env =
     const targetId = req.params.id;
     const target = database.prepare(`SELECT * FROM users WHERE id = ?`).get(targetId);
     if (!target) return res.status(404).json({ error: 'User not found' });
-    if (target.id === req.user.id && req.body?.status === 'disabled') {
+
+    const isSelf = target.id === req.user.id;
+    if (isSelf && req.body?.status === 'disabled') {
       return res.status(400).json({ error: 'You cannot disable your own admin account' });
     }
+    if (isSelf && req.body?.role && req.body.role !== 'admin') {
+      return res.status(400).json({ error: 'You cannot remove admin role from your own account' });
+    }
 
-    const nextRole = req.body?.role === 'admin' || req.body?.role === 'member' ? req.body.role : target.role;
-    const nextStatus =
-      req.body?.status === 'active' || req.body?.status === 'disabled' ? req.body.status : target.status;
+    let nextName = target.name;
+    if (req.body?.name !== undefined) {
+      const cleanedName = String(req.body.name || '').trim().slice(0, 120);
+      if (!cleanedName) {
+        return res.status(400).json({ error: 'Full name cannot be empty' });
+      }
+      nextName = cleanedName;
+    }
+
+    let nextEmail = target.email;
+    if (req.body?.email !== undefined) {
+      const cleanedEmail = String(req.body.email || '').trim().toLowerCase();
+      if (!cleanedEmail || !cleanedEmail.includes('@') || /\s/.test(cleanedEmail)) {
+        return res.status(400).json({ error: 'Please enter a valid work email address' });
+      }
+      if (cleanedEmail !== target.email.toLowerCase()) {
+        const conflict = database
+          .prepare(`SELECT id FROM users WHERE lower(email) = ? AND id != ?`)
+          .get(cleanedEmail, targetId);
+        if (conflict) {
+          return res.status(409).json({ error: 'Another workspace member already uses this email' });
+        }
+        nextEmail = cleanedEmail;
+      }
+    }
+
+    const nextRole =
+      req.body?.role === 'admin' || req.body?.role === 'member' ? req.body.role : target.role;
+
+    let nextStatus = target.status;
+    if (req.body?.status === 'active' || req.body?.status === 'disabled') {
+      if (req.body.status === 'active' && !target.password_hash) {
+        return res.status(400).json({
+          error: 'This user has not set a password yet. Resend their invite or set a temporary password first.',
+        });
+      }
+      nextStatus = req.body.status;
+    }
+
+    // Prevent leaving workspace without any active admin
+    if (target.role === 'admin' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+      const otherAdmins = database
+        .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`)
+        .get(targetId);
+      if (!otherAdmins || otherAdmins.cnt < 1) {
+        return res.status(400).json({ error: 'Workspace must have at least one active admin' });
+      }
+    }
 
     database
       .prepare(
-        `UPDATE users SET role = ?, status = ?, token_version = CASE WHEN ? = 'disabled' THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END WHERE id = ?`
+        `UPDATE users
+         SET name = ?, email = ?, role = ?, status = ?,
+             token_version = CASE WHEN ? = 'disabled' THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END
+         WHERE id = ?`
       )
-      .run(nextRole, nextStatus, nextStatus, targetId);
+      .run(nextName, nextEmail, nextRole, nextStatus, nextStatus, targetId);
+
+    // Keep owned recordings and shares in sync if name or email changed
+    if (nextName !== target.name || nextEmail !== target.email) {
+      database
+        .prepare(`UPDATE recordings SET owner_name = ?, owner_email = ? WHERE owner_id = ?`)
+        .run(nextName, nextEmail, targetId);
+    }
+    if (nextEmail !== target.email) {
+      const shares = database
+        .prepare(`SELECT id, recording_key FROM recording_shares WHERE lower(email) = lower(?)`)
+        .all(target.email);
+      for (const s of shares) {
+        const dup = database
+          .prepare(`SELECT id FROM recording_shares WHERE recording_key = ? AND lower(email) = lower(?)`)
+          .get(s.recording_key, nextEmail);
+        if (dup) {
+          database.prepare(`DELETE FROM recording_shares WHERE id = ?`).run(s.id);
+        } else {
+          database.prepare(`UPDATE recording_shares SET email = ? WHERE id = ?`).run(nextEmail, s.id);
+        }
+      }
+    }
 
     const updated = database
       .prepare(`SELECT id, email, name, role, status, created_at, last_login_at FROM users WHERE id = ?`)
       .get(targetId);
     return res.json({ ok: true, user: updated });
+  });
+
+  app.delete('/v1/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
+    const targetId = req.params.id;
+    const target = database.prepare(`SELECT * FROM users WHERE id = ?`).get(targetId);
+    if (!target) return res.status(404).json({ error: 'User not found' });
+    if (target.id === req.user.id) {
+      return res.status(400).json({ error: 'You cannot delete your own admin account' });
+    }
+    if (target.role === 'admin' && target.status === 'active') {
+      const otherAdmins = database
+        .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`)
+        .get(targetId);
+      if (!otherAdmins || otherAdmins.cnt < 1) {
+        return res.status(400).json({ error: 'Cannot delete the only active admin in the workspace' });
+      }
+    }
+
+    // Delete any S3 / local storage media files owned by this user before cascading DB rows
+    const ownedRecordings = database
+      .prepare(`SELECT object_key FROM recordings WHERE owner_id = ?`)
+      .all(targetId);
+    for (const rec of ownedRecordings) {
+      await store.deleteRecording({ key: rec.object_key }).catch(() => {});
+    }
+
+    database.prepare(`DELETE FROM upload_sessions WHERE user_id = ?`).run(targetId);
+    database.prepare(`DELETE FROM recording_shares WHERE lower(email) = lower(?)`).run(target.email);
+    database.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
+
+    return res.json({
+      ok: true,
+      deletedUserId: targetId,
+      deletedEmail: target.email,
+      deletedRecordings: ownedRecordings.length,
+    });
   });
 
   // ==================== S3 MULTIPART UPLOAD ROUTES ====================

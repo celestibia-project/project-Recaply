@@ -530,3 +530,137 @@ test('Security hardening: IDOR multipart block, JWT revocation on password reset
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Admin can edit member details (name, email, role, status) and delete members safely', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recaply-admin-users-'));
+  const storage = new LocalStorageAdapter({
+    baseDir: path.join(tmpDir, 'store'),
+    bucket: 'recaply-test',
+    retentionDays: 7,
+  });
+  const app = createApp({
+    storage,
+    env: {
+      STORAGE_MODE: 'local',
+      DATA_DIR: path.join(tmpDir, 'db'),
+      ADMIN_EMAIL: 'admin@celestibia.com',
+      ADMIN_PASSWORD: 'AdminPassword123!',
+      JWT_SECRET: 'test-admin-users-secret-key-at-least-24-chars',
+    },
+  });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const adminLogin = await fetch(`${base}/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@celestibia.com', password: 'AdminPassword123!' }),
+    }).then((r) => r.json());
+
+    // Invite & activate Carol
+    const inv = await fetch(`${base}/v1/admin/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ name: 'Carol Old', email: 'carol@celestibia.com', role: 'member' }),
+    }).then((r) => r.json());
+    const invToken = new URL(inv.inviteUrl).searchParams.get('token');
+    const carolJoin = await fetch(`${base}/v1/auth/complete-invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: invToken, name: 'Carol Old', password: 'CarolPassword123!' }),
+    }).then((r) => r.json());
+
+    // Carol uploads a recording
+    const initRes = await fetch(`${base}/v1/s3/multipart/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${carolJoin.token}` },
+      body: JSON.stringify({ platform: 'meet', title: 'Carol Sprint Call' }),
+    }).then((r) => r.json());
+    const partUrlRes = await fetch(`${base}/v1/s3/multipart/part-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${carolJoin.token}` },
+      body: JSON.stringify({ key: initRes.key, uploadId: initRes.uploadId, partNumber: 1 }),
+    }).then((r) => r.json());
+    const putRes = await fetch(partUrlRes.url, { method: 'PUT', body: Buffer.from('test-video-bytes') });
+    assert.equal(putRes.status, 200);
+    const etag = putRes.headers.get('ETag');
+    const completeRes = await fetch(`${base}/v1/s3/multipart/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${carolJoin.token}` },
+      body: JSON.stringify({
+        key: initRes.key,
+        uploadId: initRes.uploadId,
+        parts: [{ PartNumber: 1, ETag: etag }],
+        metadata: { title: 'Carol Sprint Call', durationSeconds: 12 },
+      }),
+    }).then((r) => r.json());
+    assert.equal(completeRes.ok, true);
+
+    // Self-protection: Admin cannot demote or delete own account
+    const selfDemote = await fetch(`${base}/v1/admin/users/${adminLogin.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ role: 'member' }),
+    });
+    assert.equal(selfDemote.status, 400);
+
+    const selfDelete = await fetch(`${base}/v1/admin/users/${adminLogin.user.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    });
+    assert.equal(selfDelete.status, 400);
+
+    // Duplicate email rejected with 409
+    const dupEmail = await fetch(`${base}/v1/admin/users/${carolJoin.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ email: 'admin@celestibia.com' }),
+    });
+    assert.equal(dupEmail.status, 409);
+
+    // Edit Carol's name, email, and role
+    const editRes = await fetch(`${base}/v1/admin/users/${carolJoin.user.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+      body: JSON.stringify({ name: 'Carol Updated', email: 'carol.new@celestibia.com', role: 'admin' }),
+    }).then((r) => r.json());
+    assert.equal(editRes.ok, true);
+    assert.equal(editRes.user.name, 'Carol Updated');
+    assert.equal(editRes.user.email, 'carol.new@celestibia.com');
+    assert.equal(editRes.user.role, 'admin');
+
+    // Recording owner metadata synced to updated name & email
+    const adminRecs = await fetch(`${base}/v1/admin/recordings`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    const carolRec = adminRecs.recordings.find((r) => r.key === initRes.key);
+    assert.equal(carolRec.organizer, 'Carol Updated');
+    assert.equal(carolRec.ownerEmail, 'carol.new@celestibia.com');
+
+    // Delete Carol (and her recordings)
+    const delRes = await fetch(`${base}/v1/admin/users/${carolJoin.user.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.deletedRecordings, 1);
+
+    // Carol's token is immediately invalid & she no longer appears in overview or recordings
+    const carolMe = await fetch(`${base}/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${carolJoin.token}` },
+    });
+    assert.equal(carolMe.status, 401);
+
+    const afterOverview = await fetch(`${base}/v1/admin/overview`, {
+      headers: { Authorization: `Bearer ${adminLogin.token}` },
+    }).then((r) => r.json());
+    assert.equal(afterOverview.users.some((u) => u.id === carolJoin.user.id), false);
+    assert.equal(afterOverview.stats.totalRecordings, 0);
+  } finally {
+    server.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

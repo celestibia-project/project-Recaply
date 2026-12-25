@@ -678,6 +678,10 @@ td { padding: 12px; border-bottom: 1px solid var(--border-subtle); vertical-alig
 .btn-soft:hover { background: var(--surface-soft); }
 .btn-ghost { background: transparent; color: var(--ink-muted); }
 .btn-ghost:hover { color: var(--rose); background: #FFF1F2; }
+.btn-danger { background: #E11D48; color: #FFFFFF; border-color: #E11D48; }
+.btn-danger:hover { background: #BE123C; }
+.btn-danger-soft { background: #FFF1F2; color: #BE123C; border-color: #FECDD3; }
+.btn-danger-soft:hover { background: #FFE4E6; color: #9F1239; }
 .text-link { cursor: pointer; border: none; background: transparent; color: var(--primary); font-size: 12.5px; font-weight: 600; }
 .text-link:hover { text-decoration: underline; }
 

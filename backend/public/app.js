@@ -14,6 +14,9 @@ const state = {
   activeDetailTab: 'report',
   shareModalKey: null,
   resetModalUser: null,
+  editModalUser: null,
+  deleteModalUser: null,
+  adminUsers: [],
   aiPollTimer: null,
 };
 
@@ -973,6 +976,8 @@ async function loadAdmin() {
     aiChip.textContent = aiCfg.configured ? 'AssemblyAI Active' : 'Not configured';
     aiChip.className = `status-chip ${aiCfg.configured ? 'st-active' : 'st-pending_smtp'}`;
 
+    state.adminUsers = data.users || [];
+
     document.getElementById('admin-users-table').innerHTML = `
       <table>
         <thead>
@@ -1001,6 +1006,7 @@ async function loadAdmin() {
                   <td>${extBadge}</td>
                   <td class="mono" style="font-weight:700;">${u.recordings_count || 0}</td>
                   <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="btn btn-soft" style="padding:5px 10px;font-size:12px;" data-admin-edit="${esc(u.id)}">Edit</button>
                     <button class="btn btn-soft" style="padding:5px 10px;font-size:12px;" data-admin-reset="${esc(u.id)}" data-remail="${esc(u.email)}" data-rname="${esc(u.name)}">Reset Password</button>
                     ${
                       u.status === 'invited'
@@ -1009,8 +1015,8 @@ async function loadAdmin() {
                     }
                     ${
                       u.id !== state.user.id
-                        ? `<button class="btn btn-soft" style="padding:5px 10px;font-size:12px;" data-toggle-role="${esc(u.id)}" data-next-role="${u.role === 'admin' ? 'member' : 'admin'}">${u.role === 'admin' ? 'Make Member' : 'Make Admin'}</button>
-                           <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" data-toggle-status="${esc(u.id)}" data-next-status="${u.status === 'disabled' ? 'active' : 'disabled'}">${u.status === 'disabled' ? 'Enable' : 'Disable'}</button>`
+                        ? `<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" data-toggle-status="${esc(u.id)}" data-next-status="${u.status === 'disabled' ? 'active' : 'disabled'}">${u.status === 'disabled' ? 'Enable' : 'Disable'}</button>
+                           <button class="btn btn-danger-soft" style="padding:5px 10px;font-size:12px;" data-admin-delete="${esc(u.id)}">Delete</button>`
                         : ''
                     }
                   </td>
@@ -1020,6 +1026,18 @@ async function loadAdmin() {
         </tbody>
       </table>`;
 
+    document.querySelectorAll('[data-admin-edit]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const u = state.adminUsers.find((x) => x.id === btn.dataset.adminEdit);
+        if (u) openEditUserModal(u);
+      })
+    );
+    document.querySelectorAll('[data-admin-delete]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const u = state.adminUsers.find((x) => x.id === btn.dataset.adminDelete);
+        if (u) openDeleteUserModal(u);
+      })
+    );
     document.querySelectorAll('[data-admin-reset]').forEach((btn) =>
       btn.addEventListener('click', () =>
         openResetModal({ id: btn.dataset.adminReset, email: btn.dataset.remail, name: btn.dataset.rname })
@@ -1028,18 +1046,15 @@ async function loadAdmin() {
     document.querySelectorAll('[data-resend]').forEach((btn) =>
       btn.addEventListener('click', () => sendInviteRequest(btn.dataset.rname, btn.dataset.resend, btn.dataset.rrole))
     );
-    document.querySelectorAll('[data-toggle-role]').forEach((btn) =>
-      btn.addEventListener('click', async () => {
-        await api(`/v1/admin/users/${btn.dataset.toggleRole}`, { method: 'PATCH', body: { role: btn.dataset.nextRole } });
-        toast('Role updated');
-        loadAdmin();
-      })
-    );
     document.querySelectorAll('[data-toggle-status]').forEach((btn) =>
       btn.addEventListener('click', async () => {
-        await api(`/v1/admin/users/${btn.dataset.toggleStatus}`, { method: 'PATCH', body: { status: btn.dataset.nextStatus } });
-        toast('Account status updated');
-        loadAdmin();
+        try {
+          await api(`/v1/admin/users/${btn.dataset.toggleStatus}`, { method: 'PATCH', body: { status: btn.dataset.nextStatus } });
+          toast('Account status updated');
+          loadAdmin();
+        } catch (err) {
+          toast(err.message);
+        }
       })
     );
 
@@ -1089,6 +1104,44 @@ function openResetModal(user) {
   document.getElementById('reset-link-output').classList.add('hidden');
   document.getElementById('admin-temp-pass').value = '';
   document.getElementById('reset-modal').classList.remove('hidden');
+}
+
+function openEditUserModal(user) {
+  state.editModalUser = user;
+  const isSelf = user.id === state.user.id;
+  document.getElementById('edit-user-modal-title').textContent = `Edit Member — ${user.name}`;
+  document.getElementById('edit-user-name').value = user.name || '';
+  document.getElementById('edit-user-email').value = user.email || '';
+  const roleEl = document.getElementById('edit-user-role');
+  const statusEl = document.getElementById('edit-user-status');
+  const noteEl = document.getElementById('edit-user-note');
+  roleEl.value = user.role || 'member';
+  statusEl.value = user.status || 'active';
+  roleEl.disabled = isSelf;
+  statusEl.disabled = isSelf || user.status === 'invited';
+
+  if (isSelf) {
+    noteEl.textContent = 'You can update your name and email here. Your own admin role and active status stay locked for safety.';
+    noteEl.classList.remove('hidden');
+  } else if (user.status === 'invited') {
+    noteEl.textContent = 'This member has not accepted their invite yet. Use Reset Password or Resend Invite to activate their account.';
+    noteEl.classList.remove('hidden');
+  } else {
+    noteEl.classList.add('hidden');
+  }
+
+  document.getElementById('edit-user-modal').classList.remove('hidden');
+}
+
+function openDeleteUserModal(user) {
+  state.deleteModalUser = user;
+  const recCount = Number(user.recordings_count) || 0;
+  document.getElementById('delete-user-modal-sub').textContent = `${user.name} (${user.email})`;
+  document.getElementById('delete-user-warning').textContent =
+    recCount > 0
+      ? `Permanently delete ${user.name}? This will remove their account and permanently delete ${recCount} owned recording${recCount === 1 ? '' : 's'} from Recaply and S3 storage.`
+      : `Permanently delete ${user.name} (${user.email})? They will immediately lose access to Recaply.`;
+  document.getElementById('delete-user-modal').classList.remove('hidden');
 }
 
 // ==================== SHARE MODAL ====================
@@ -1443,6 +1496,56 @@ document.getElementById('btn-set-temp-pass').addEventListener('click', async () 
     });
     toast(res.message);
     document.getElementById('reset-modal').classList.add('hidden');
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+// Admin Edit & Delete Member Modal Events
+const closeEditUserModal = () => document.getElementById('edit-user-modal').classList.add('hidden');
+document.getElementById('btn-close-edit-user').addEventListener('click', closeEditUserModal);
+document.getElementById('btn-cancel-edit-user').addEventListener('click', closeEditUserModal);
+
+document.getElementById('form-edit-user').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.editModalUser) return;
+  const target = state.editModalUser;
+  const isSelf = target.id === state.user.id;
+  const body = {
+    name: document.getElementById('edit-user-name').value.trim(),
+    email: document.getElementById('edit-user-email').value.trim(),
+  };
+  if (!isSelf) {
+    body.role = document.getElementById('edit-user-role').value;
+    if (target.status !== 'invited') {
+      body.status = document.getElementById('edit-user-status').value;
+    }
+  }
+  try {
+    const res = await api(`/v1/admin/users/${target.id}`, { method: 'PATCH', body });
+    if (isSelf && res.user) {
+      persistSession(state.token, { ...state.user, name: res.user.name, email: res.user.email, role: res.user.role });
+      showAppShell();
+    }
+    closeEditUserModal();
+    toast('Member details updated');
+    loadAdmin();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+const closeDeleteUserModal = () => document.getElementById('delete-user-modal').classList.add('hidden');
+document.getElementById('btn-close-delete-user').addEventListener('click', closeDeleteUserModal);
+document.getElementById('btn-cancel-delete-user').addEventListener('click', closeDeleteUserModal);
+document.getElementById('btn-confirm-delete-user').addEventListener('click', async () => {
+  if (!state.deleteModalUser) return;
+  const target = state.deleteModalUser;
+  try {
+    await api(`/v1/admin/users/${target.id}`, { method: 'DELETE' });
+    closeDeleteUserModal();
+    toast(`Deleted ${target.name}`);
+    loadAdmin();
   } catch (err) {
     toast(err.message);
   }
