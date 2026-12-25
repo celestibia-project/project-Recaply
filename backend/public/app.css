@@ -306,37 +306,37 @@ body {
   overflow-y: auto;
 }
 .auth-mobile-brand { display: none; align-items: center; gap: 10px; margin-bottom: 24px; }
-.auth-card { width: 100%; max-width: 344px; }
+.auth-card { width: 100%; max-width: 440px; }
 .auth-form-enter { animation: authFormEnter 460ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.auth-heading { font-size: 31px; font-weight: 800; letter-spacing: -0.03em; color: #0D1233; line-height: 1.15; }
-.auth-sub { font-size: 14px; color: #374151; margin-top: 6px; margin-bottom: 24px; }
-.auth-form { display: flex; flex-direction: column; gap: 15px; }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field label { font-size: 13px; font-weight: 600; color: #1E2544; }
+.auth-heading { font-size: 38px; font-weight: 800; letter-spacing: -0.03em; color: #0D1233; line-height: 1.12; }
+.auth-sub { font-size: 16px; color: #374151; margin-top: 8px; margin-bottom: 30px; }
+.auth-form { display: flex; flex-direction: column; gap: 20px; }
+.field { display: flex; flex-direction: column; gap: 8px; }
+.field label { font-size: 14px; font-weight: 600; color: #1E2544; }
 
 .pill-input {
-  height: 44px;
-  padding: 0 18px;
+  height: 52px;
+  padding: 0 22px;
   border-radius: 999px !important;
-  border: 1.25px solid #9DA6BA !important;
-  font-size: 14px;
+  border: 1.4px solid #9DA6BA !important;
+  font-size: 15.5px;
 }
 .pill-input:focus {
   border-color: #2952E3 !important;
-  box-shadow: 0 0 0 3px rgba(41, 82, 227, 0.14) !important;
+  box-shadow: 0 0 0 4px rgba(41, 82, 227, 0.14) !important;
 }
 .pw-pill-wrap { position: relative; display: flex; align-items: center; }
-.has-pw-toggle { padding-right: 68px !important; }
+.has-pw-toggle { padding-right: 78px !important; }
 .pw-toggle-btn {
   position: absolute;
-  right: 14px;
+  right: 16px;
   border: none;
   background: transparent;
   color: #2952E3;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  padding: 4px 8px;
+  padding: 5px 10px;
   border-radius: 8px;
 }
 .pw-toggle-btn:hover { background: #EEF3FF; }
@@ -344,15 +344,15 @@ body {
 .btn-pill-cta {
   position: relative;
   overflow: hidden;
-  height: 44px;
+  height: 52px;
   border-radius: 999px !important;
   background: #2D55E0 !important;
-  font-size: 14.5px;
-  margin-top: 4px;
+  font-size: 16px;
+  margin-top: 6px;
 }
 .btn-pill-cta:hover {
   background: #2145C7 !important;
-  box-shadow: 0 10px 22px -6px rgba(45, 85, 224, 0.48);
+  box-shadow: 0 10px 24px -6px rgba(45, 85, 224, 0.5);
 }
 .btn-pill-cta::after {
   content: '';
@@ -362,22 +362,22 @@ body {
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
   animation: authBtnShimmer 4.5s ease-in-out infinite;
 }
-.btn-pill-soft { height: 44px; border-radius: 999px !important; }
+.btn-pill-soft { height: 52px; border-radius: 999px !important; font-size: 15px; }
 
-.auth-secondary-links { margin-top: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.auth-secondary-links { margin-top: 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
 .forgot-underline-link {
   cursor: pointer;
   border: none;
   background: transparent;
   color: #2952E3;
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
   padding: 0;
 }
 .forgot-underline-link:hover { color: #1A3CB5; }
-.invite-only-note { font-size: 13px; color: #5A647B; }
+.invite-only-note { font-size: 14px; color: #5A647B; }
 .auth-footer {
   position: absolute;
   bottom: 20px;
